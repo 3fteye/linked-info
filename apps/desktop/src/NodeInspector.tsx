@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowLeft, ArrowUpRight, ChevronRight, FileText, MapPin, Pencil, Plus, Search, Sparkles, Unlink2, X } from "lucide-react";
+import { ArrowDownLeft, ArrowLeft, ArrowUpRight, ChevronRight, FileText, Filter, MapPin, Pencil, Plus, Search, Sparkles, Unlink2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { NodeCanvasMembership } from "./canvasMembership";
 import { nodeDisplayLabel, restoreNodePreview } from "./nodePreview";
@@ -21,6 +21,7 @@ interface InspectorProps {
   onEdit: () => void;
   onAnalyze: () => void;
   onChange: (change: ReferenceChange) => void;
+  onFilterTarget?: (nodeId: string) => void;
   onFilter: () => void;
 }
 
@@ -29,7 +30,7 @@ type Direction = "incoming" | "outgoing";
 
 export default function NodeInspector({
   node, directory, processor, locations, canvasId, canvasName, onClose,
-  onPrevious, onFollow, onLocate, onPlace, onEdit, onAnalyze, onChange, onFilter,
+  onPrevious, onFollow, onLocate, onPlace, onEdit, onAnalyze, onChange, onFilter, onFilterTarget,
 }: InspectorProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
@@ -45,7 +46,7 @@ export default function NodeInspector({
   const links = directory[direction].get(node.id);
   const related = adding
     ? directory.targets(node.id, [], query)
-    : directory.related(links).filter((item) => !needle || normalizeNodeName(label(item)).includes(needle));
+    : directory.related(links, limit + 1, (item) => !needle || normalizeNodeName(label(item)).includes(needle));
   const placedHere = locations.some((location) => location.canvasId === canvasId);
 
   useEffect(() => {
@@ -143,6 +144,14 @@ export default function NodeInspector({
                 <span>{label(other)}</span>
                 {!adding && <ChevronRight size={14} />}
               </button>
+              {!adding && direction === "outgoing" && onFilterTarget && (
+                <button type="button" className="rail-button" data-testid="relation-filter"
+                  title={t("references.incomingBrowserFilter")}
+                  aria-label={t("references.incomingBrowserFilter") + " · " + label(other)}
+                  onClick={() => onFilterTarget(other.id)}>
+                  <Filter size={14} />
+                </button>
+              )}
               {!adding && direction === "outgoing" && (
                 <button type="button" className="rail-button" data-testid="relation-unlink"
                   title={t("references.remove", { name: label(other) })}

@@ -130,6 +130,7 @@ async function openSyntheticMultiCanvasWorkspace(
   activeCanvasId: string,
   bookmarks: SyntheticBookmark[] = [],
   timeline: SyntheticTimeline | null = null,
+  references: SyntheticReference[] = [],
 ) {
   await page.addInitScript(
     ({
@@ -139,6 +140,7 @@ async function openSyntheticMultiCanvasWorkspace(
       syntheticCanvases,
       syntheticNodes,
       syntheticTimeline,
+      syntheticReferences,
     }) => {
       const seedMarker = `${storageKey}.playwright-multi-canvas-seeded`;
       if (sessionStorage.getItem(seedMarker) === "true") {
@@ -155,7 +157,7 @@ async function openSyntheticMultiCanvasWorkspace(
             name: node.name,
             content: node.content ?? `Generated test content for ${node.name}`,
           })),
-          references: [],
+          references: syntheticReferences,
           view: {
             activeCanvasId: syntheticActiveCanvasId,
             canvases: syntheticCanvases.map((canvas) => ({
@@ -192,6 +194,7 @@ async function openSyntheticMultiCanvasWorkspace(
       syntheticCanvases: canvases,
       syntheticNodes: nodes,
       syntheticTimeline: timeline,
+      syntheticReferences: references,
     },
   );
   await page.goto("/");
@@ -1439,6 +1442,35 @@ test("double-clicking an inline reference filter leaves every node visible", asy
       page.locator(`.react-flow__node[data-id="${syntheticNode.id}"]`),
     ).toBeVisible();
   }
+});
+
+test("a sparse canvas bounds outgoing chips and keeps every target searchable and removable", async ({ page }) => {
+  const [source, ...targets] = gridNodes(1001, 1);
+  const last = targets[targets.length - 1];
+  const main = syntheticId(2001);
+  const references = targets.map((target) => ({ sourceNodeId: source.id, targetNodeId: target.id }));
+  await openSyntheticMultiCanvasWorkspace(page, [source, ...targets], [
+    { id: main, name: "Main", nodeIds: [source.id] },
+  ], main, [], null, references);
+
+  const card = node(page, source.id);
+  await expect(card.locator(".graph-node-reference-chip")).toHaveCount(6);
+  const browse = card.getByTestId("all-targets");
+  await expect(browse).toContainText("1000");
+  await browse.click();
+  await expect(page.getByTestId("relation-follow")).toHaveCount(30);
+  await page.getByTestId("inspector-query").fill(last.name);
+  await expect(page.getByTestId("relation-follow")).toHaveText(last.name);
+  await page.getByTestId("relation-filter").click();
+  await expect(page.locator(".active-reference-filter")).toContainText(last.name);
+  await browse.click();
+  await page.getByTestId("inspector-query").fill(last.name);
+  await page.getByTestId("relation-unlink").click();
+  await expect(browse).toContainText("999");
+  await expect.poll(async () => (await storedWorkspace(page)).references.length).toBe(999);
+  await page.getByTestId("inspector-close").click();
+  await page.keyboard.press("Control+z");
+  await expect(browse).toContainText("1000");
 });
 
 test("removing a visible reference preserves references to unplaced nodes", async ({ page }) => {

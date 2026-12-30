@@ -25,10 +25,14 @@ export function useWorkspaceDirectory(nodes: InformationNode[], references: Node
   return useMemo(() => ({
     byId,
     ...links,
-    related(ids?: ReadonlySet<string>) {
-      return Array.from(ids ?? [], (id) => byId.get(id)).filter(
-        (node): node is InformationNode => node !== undefined,
-      );
+    related(ids?: ReadonlySet<string>, limit = Infinity, matches?: (node: InformationNode) => boolean) {
+      const items: InformationNode[] = [];
+      for (const id of ids ?? []) {
+        const node = byId.get(id);
+        if (node && (!matches || matches(node))) items.push(node);
+        if (items.length >= limit) break;
+      }
+      return items;
     },
     targets(source: string, selected: string[], query: string) {
       return availableReferenceTargets(nodes, references, source, selected, query);

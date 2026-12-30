@@ -3948,6 +3948,7 @@ function App({
 
   function inspectNode(nodeId: string) {
     if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current || !directory.byId.has(nodeId)) return;
+    if (!finishEditBeforeNavigation()) return;
     inspectorOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTasksOpen(false);
     setInspectionPath([nodeId]);
@@ -8317,6 +8318,7 @@ function App({
                 ),
                 incomingReferenceFocus: (name) =>
                   t("references.incomingFocus", { name }),
+                allTargets: (count) => t("references.allTargets", { count }),
                 incomingReferences: (count) =>
                   t("references.incomingReferences", { count }),
                 referenceSearchCreate: (name) =>
@@ -8467,6 +8469,10 @@ function App({
                 if (id) openNodeLocation(inspected.id, id, true);
               }}
               onAnalyze={() => enqueueSmartReferenceNodes([inspected.id])}
+              onFilterTarget={activeView === "canvas" ? (id) => {
+                closeInspector();
+                activateCanvasReferenceFilter(id);
+              } : undefined}
               onChange={changeReference}
               onFilter={() => {
                 rememberNavigation();

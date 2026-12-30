@@ -108,8 +108,8 @@ export default function NodeLibrary({
                       <strong data-unnamed={node.name === null}>{name}</strong>
                       <NodeContentHost
                         content={node.content}
-                        directIncomingNodeIds={Array.from(incoming ?? [])}
-                        directOutgoingNodeIds={Array.from(outgoing ?? [])}
+                        directIncomingNodeIds={incoming}
+                        directOutgoingNodeIds={outgoing}
                         emptyContent={t("nodes.noContent")}
                         enhancementLabels={labels}
                         extensionBaseRevision={revision}

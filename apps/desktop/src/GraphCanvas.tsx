@@ -144,8 +144,8 @@ import "@xyflow/react/dist/style.css";
 interface InformationNodeData extends Record<string, unknown> {
   name: string | null;
   content: string | null;
-  directIncomingNodeIds: readonly string[];
-  directOutgoingNodeIds: readonly string[];
+  directIncomingNodeIds?: ReadonlySet<string>;
+  directOutgoingNodeIds?: ReadonlySet<string>;
   contentProcessorId: string | null;
   codeSourceContainsSensitive: boolean;
   contentProcessorLabel: string;
@@ -182,6 +182,7 @@ interface InformationNodeData extends Record<string, unknown> {
   referencedTargets: Array<{ filterActive: boolean; id: string; label: string }>;
   collapsedIncomingReferenceLabel: string | null;
   referencesLabel: string;
+  allTargetsLabel: string | null;
   unnamedLabel: string;
   filterActive: boolean;
   filterByNodeLabel: string;
@@ -328,6 +329,7 @@ interface GraphLabels {
   incomingReferenceBrowserTitle: string;
   incomingReferenceFocus: (name: string) => string;
   incomingReferences: (count: number) => string;
+  allTargets: (count: number) => string;
   name: string;
   nameConflict: string;
   namePlaceholder: string;
@@ -1161,7 +1163,17 @@ export function InformationNodeCard({
       )}
       {data.referencedTargets.length > 0 && (
         <section aria-label={data.referencesLabel} className="graph-node-references">
-          <span className="graph-node-references-label">{data.referencesLabel}</span>
+          {data.allTargetsLabel ? (
+            <button className="nodrag nowheel text-action" data-testid="all-targets" type="button"
+              disabled={!data.interactive || data.referenceRemovalBlocked}
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onClick={(event) => { event.stopPropagation(); data.onInspect(id); }}>
+              {data.allTargetsLabel}
+            </button>
+          ) : (
+            <span className="graph-node-references-label">{data.referencesLabel}</span>
+          )}
           <div className="graph-node-reference-list">
             {data.referencedTargets.map((target) => (
               <div
@@ -1254,6 +1266,7 @@ const minimumCanvasZoom = 0.25;
 const maximumCanvasZoom = 2.2;
 const canvasSelectionAutoPanDelayMs = 160;
 const incomingReferenceBrowserRenderLimit = 100;
+const outgoingPreviewLimit = 6;
 const maximumFitContentNodeWidth = 900;
 const maximumFitContentNodeHeight = 1_200;
 const defaultAutomaticNodeWidth = 270;
@@ -2537,7 +2550,7 @@ export default function GraphCanvas({
         const currentNode = currentById.get(node.id);
         const targets = directory.outgoing.get(node.id);
         const sources = directory.incoming.get(node.id);
-        const referencedNodes = directory.related(targets);
+        const referencedNodes = directory.related(targets, outgoingPreviewLimit);
         const incomingCount = sources?.size ?? 0;
         const interactive = !filteredOutNodeIdSet.has(node.id);
         const manualWidth = savedLayout?.width !== undefined;
@@ -2599,8 +2612,8 @@ export default function GraphCanvas({
           data: {
             name: node.name,
             content: renderedContent,
-            directIncomingNodeIds: Array.from(sources ?? []),
-            directOutgoingNodeIds: Array.from(targets ?? []),
+            directIncomingNodeIds: extensionId === null ? undefined : sources,
+            directOutgoingNodeIds: extensionId === null ? undefined : targets,
             contentFullyRendered,
             contentTruncated: renderedContent !== node.content,
             contentProcessorId,
@@ -2649,6 +2662,9 @@ export default function GraphCanvas({
               return count === 0 ? null : labels.collapsedIncomingReferences(count);
             })(),
             referencesLabel: labels.references,
+            allTargetsLabel: targets && targets.size > outgoingPreviewLimit
+              ? labels.allTargets(targets.size)
+              : null,
             unnamedLabel: labels.unnamed,
             filterActive: referenceFilterNodeIdSet.has(node.id),
             filterByNodeLabel: labels.filterByNode,
