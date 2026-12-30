@@ -1912,6 +1912,36 @@ test("removing a reference commits the canvas active edit as a separate undo ste
     .toBe("Original content");
 });
 
+test("library navigation keeps conflicting drafts and commits corrected names before opening details", async ({ page }) => {
+  const [editing, other, unplaced] = gridNodes(3, 1);
+  const main = syntheticId(301);
+  await openSyntheticMultiCanvasWorkspace(page, [editing, other, unplaced], [
+    { id: main, name: "Main", nodeIds: [editing.id, other.id] },
+  ], main);
+  const editor = node(page, editing.id);
+  await editor.dblclick({ position: { x: 80, y: 24 } });
+  const input = editor.locator("input");
+  await input.fill(other.name);
+  await expect(editor.getByRole("alert")).toHaveText("This name already exists");
+
+  await page.getByTestId("nodes-navigation").click();
+  await expect(input).toHaveValue(other.name);
+  await expect(input).toBeFocused();
+  await expect(editor).toHaveAttribute("data-editing", "true");
+  await page.getByTestId("canvas-add-existing").click();
+  await expect(input).toHaveValue(other.name);
+  await page.getByTestId("settings-navigation").click();
+  await expect(input).toHaveValue(other.name);
+
+  await input.fill("Renamed node");
+  await page.getByTestId("nodes-navigation").click();
+  await page.getByTestId("node-list-row").filter({ hasText: "Renamed node" }).click();
+  await expect(page.getByTestId("inspector-heading")).toHaveText("Renamed node");
+  await page.getByTestId("inspector-close").click();
+  await page.getByTestId("library-undo").click();
+  await expect(page.getByTestId("node-list-row").filter({ hasText: editing.name })).toHaveCount(1);
+});
+
 test("an invalid editor draft blocks reference removal without losing the draft", async ({
   page,
 }) => {

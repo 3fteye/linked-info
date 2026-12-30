@@ -524,6 +524,7 @@ function App({
   const [storageProblemStatus, setStorageProblemStatus] = useState<string | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const editingNodeIdRef = useRef<string | null>(null);
+  const [editorCommitBlockedNodeId, setEditorCommitBlockedNodeId] = useState<string | null>(null);
   const editBaselineRef = useRef<{
     nodeId: string;
     state: WorkspaceHistoryState;
@@ -3959,7 +3960,20 @@ function App({
     if (origin?.isConnected) origin.focus({ preventScroll: true });
   }
 
+  // The editor's deferred blur handler cannot finish after the canvas unmounts.
+  function finishEditBeforeNavigation() {
+    if (editingNodeId === null) return true;
+    if (editorCommitBlockedNodeId === editingNodeId) {
+      document.querySelector<HTMLInputElement>('.graph-node-name-input[aria-invalid="true"]')
+        ?.focus({ preventScroll: true });
+      return false;
+    }
+    commitNode(editingNodeId);
+    return true;
+  }
+
   function navigateView(view: ViewId) {
+    if (!finishEditBeforeNavigation()) return false;
     setCanvasFocusRequest(null);
     setNodeListFocusNodeId(null);
     setTasksOpen(false);
@@ -3968,6 +3982,7 @@ function App({
     setCanvasBookmarksOpen(false);
     if (view === "nodes") setLibraryGroup("all");
     setActiveView(view);
+    return true;
   }
 
   function openNodeLocation(nodeId: string, canvasId: string, edit = false) {
@@ -4196,6 +4211,7 @@ function App({
   }
 
   function jumpToCanvasBookmark(bookmark: CanvasBookmark) {
+    if (!finishEditBeforeNavigation()) return;
     const current = workspaceRef.current;
     if (!current.view.canvases.some((canvas) => canvas.id === bookmark.canvasId)) {
       showAppNotice(t("canvases.bookmarkTargetMissing"));
@@ -4242,6 +4258,7 @@ function App({
     if (!memberships.some((item) => item.canvasId === canvasId)) {
       return;
     }
+    if (!finishEditBeforeNavigation()) return;
     rememberNavigation();
     setInspectionPath([]);
     switchCanvas(canvasId, false);
@@ -4263,7 +4280,7 @@ function App({
       focusNodeOnCanvas(nodeId, canvasId);
       return;
     }
-    navigateView("nodes");
+    if (!navigateView("nodes")) return;
     setNodeListFocusNodeId(nodeId);
     showAppNotice(t("search.openedUnplacedNode"));
   }
@@ -6046,7 +6063,7 @@ function App({
           setCanvasBookmarksOpen(false);
         }}
         onSecurity={() => {
-          navigateView("settings");
+          if (!navigateView("settings")) return;
           setActiveSettingsTab("dataSecurity");
           document.querySelector(".settings-panel")?.scrollTo({ top: 0 });
         }}
@@ -6055,12 +6072,16 @@ function App({
         nodeCount={workspace.nodes.length}
         onToggle={() => setSidebarCollapsed((value) => !value)}
         onNavigate={navigateView}
-        onSelect={(id) => { switchCanvas(id); navigateView("canvas"); }}
-        onCreate={() => { createCanvas(); navigateView("canvas"); }}
-        onImport={() => { setTasksOpen(false); documentImport.open(); }}
-        onTemplates={() => {
+        onSelect={(id) => { if (navigateView("canvas")) switchCanvas(id); }}
+        onCreate={() => { if (navigateView("canvas")) createCanvas(); }}
+        onImport={() => {
+          if (!finishEditBeforeNavigation()) return;
           setTasksOpen(false);
-          if (editingNodeId !== null) commitNode(editingNodeId);
+          documentImport.open();
+        }}
+        onTemplates={() => {
+          if (!finishEditBeforeNavigation()) return;
+          setTasksOpen(false);
           setTemplatePlacement(null);
           setTemplatesOpen(true);
         }}
@@ -6125,7 +6146,7 @@ function App({
                         <select
                           aria-label={t("canvases.select")}
                           data-testid="canvas-select"
-                          onChange={(event) => switchCanvas(event.target.value)}
+                          onChange={(event) => { if (finishEditBeforeNavigation()) switchCanvas(event.target.value); }}
                           value={activeCanvas.id}
                         >
                           {workspace.view.canvases.map((canvas) => (
@@ -8187,6 +8208,8 @@ function App({
               canRedo={historyAvailability.canRedo}
               canUndo={historyAvailability.canUndo}
               editingNodeId={editingNodeId}
+              editorCommitBlockedNodeId={editorCommitBlockedNodeId}
+              onEditorCommitBlockedChange={setEditorCommitBlockedNodeId}
               historyBlocked={editingNodeId !== null}
               labels={{
                 analyzingNode: t("smartReference.analyzing"),
@@ -8361,8 +8384,8 @@ function App({
               onBrowseRelated={inspectNode}
               onInspect={inspectNode}
               onOpenLibrary={() => {
+                if (!navigateView("nodes")) return;
                 clearNodeFilters(false);
-                navigateView("nodes");
                 setLibraryGroup("available");
               }}
               onRedo={redoWorkspace}
@@ -8925,7 +8948,7 @@ function App({
             })}
           </div>
           <button type="button" className="queue-settings" data-testid="queue-settings"
-            onClick={() => { navigateView("settings"); setActiveSettingsTab("smartReference"); }}>
+            onClick={() => { if (navigateView("settings")) setActiveSettingsTab("smartReference"); }}>
             <BrainCircuit size={16} />{t("explorer.configure")}
           </button>
         </aside>

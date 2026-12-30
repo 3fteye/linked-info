@@ -371,6 +371,8 @@ interface GraphCanvasProps {
   contentMarkerOptions: readonly ContentMarkerOption[];
   viewport: CanvasViewport | null;
   editingNodeId: string | null;
+  editorCommitBlockedNodeId: string | null;
+  onEditorCommitBlockedChange: (nodeId: string | null) => void;
   canRedo: boolean;
   canPasteNodes: boolean;
   canUndo: boolean;
@@ -1377,6 +1379,8 @@ export default function GraphCanvas({
   references,
   viewport,
   editingNodeId,
+  editorCommitBlockedNodeId,
+  onEditorCommitBlockedChange,
   focusRequest,
   canPasteNodes,
   canRedo,
@@ -1463,20 +1467,14 @@ export default function GraphCanvas({
   const [referenceSearch, setReferenceSearch] =
     useState<ReferenceSearchState | null>(null);
   const [selectedReferenceId, setSelectedReferenceId] = useState<string | null>(null);
-  const [editorCommitBlockedNodeId, setEditorCommitBlockedNodeId] = useState<
-    string | null
-  >(null);
   const editorCommitBlockedNodeIdRef = useRef<string | null>(null);
   const updateEditorCommitBlocked = useCallback(
     (nodeId: string, blocked: boolean) => {
-      editorCommitBlockedNodeIdRef.current = blocked
-        ? nodeId
-        : editorCommitBlockedNodeIdRef.current === nodeId
-          ? null
-          : editorCommitBlockedNodeIdRef.current;
-      setEditorCommitBlockedNodeId(editorCommitBlockedNodeIdRef.current);
+      if (!blocked && editorCommitBlockedNodeIdRef.current !== nodeId) return;
+      editorCommitBlockedNodeIdRef.current = blocked ? nodeId : null;
+      onEditorCommitBlockedChange(editorCommitBlockedNodeIdRef.current);
     },
-    [],
+    [onEditorCommitBlockedChange],
   );
   const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
   const [canvasSelection, setCanvasSelection] =
