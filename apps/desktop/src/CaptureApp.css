@@ -24,7 +24,7 @@ html[data-window="capture"] #root {
 .capture-feedback button {
   flex: 0 0 auto;
   padding: 2px 6px;
-  border: 1px solid #bac9bc;
+  border: 1px solid var(--stroke);
   border-radius: 5px;
   color: inherit;
   background: transparent;
@@ -37,7 +37,7 @@ html[data-window="capture"] #root {
   flex-direction: column;
   min-height: 28px;
   overflow-y: auto;
-  border-top: 1px solid #bac9bc;
+  border-top: 1px solid var(--stroke);
 }
 
 .capture-list button {
@@ -54,7 +54,8 @@ html[data-window="capture"] #root {
 }
 
 .capture-list button[aria-current="true"] {
-  background: #e4eee6;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .capture-list span,
@@ -69,6 +70,13 @@ html[data-window="capture"] #root {
   text-align: right;
 }
 
-html[data-theme="starry-dark"] .capture-list button[aria-current="true"] {
-  background: #344b3b;
+.capture-app .capture-list button {
+  border-radius: 6px;
+  font-size: 12px;
+  align-items: center;
+  padding-inline: 8px;
 }
+
+.capture-list button:hover { background: var(--hover); }
+.capture-list small { color: var(--quiet); }
+.capture-feedback { color: var(--body-ink); }

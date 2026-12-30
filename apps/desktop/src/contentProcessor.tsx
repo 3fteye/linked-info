@@ -227,8 +227,8 @@ interface NodeContentHostProps {
   onManagedExtensionAction?: ManagedExtensionActionInvoker;
   nodeId?: string;
   nodeName?: string | null;
-  directIncomingNodeIds?: readonly string[];
-  directOutgoingNodeIds?: readonly string[];
+  directIncomingNodeIds?: ReadonlySet<string>;
+  directOutgoingNodeIds?: ReadonlySet<string>;
   processorId: string | null;
   sourceTruncated?: boolean;
   variant: "canvas" | "list";
@@ -294,8 +294,8 @@ interface ManagedExtensionContentProps {
   canvasPreviewEnabled: boolean;
   className?: string;
   content: string | null;
-  directIncomingNodeIds: readonly string[];
-  directOutgoingNodeIds: readonly string[];
+  directIncomingNodeIds?: ReadonlySet<string>;
+  directOutgoingNodeIds?: ReadonlySet<string>;
   emptyContent: ReactNode;
   enhancementLabels: ContentEnhancementLabels;
   extensionBaseRevision: number;
@@ -351,11 +351,11 @@ function ManagedExtensionContent({
     id: nodeId,
     name: nodeName,
     content,
-    directIncomingNodeIds: [...directIncomingNodeIds],
-    directOutgoingNodeIds: [...directOutgoingNodeIds],
+    directIncomingNodeIds: Array.from(directIncomingNodeIds ?? []),
+    directOutgoingNodeIds: Array.from(directOutgoingNodeIds ?? []),
   };
-  const directIncomingKey = directIncomingNodeIds.join("\u0000");
-  const directOutgoingKey = directOutgoingNodeIds.join("\u0000");
+  const directIncomingKey = node.directIncomingNodeIds.join("\u0000");
+  const directOutgoingKey = node.directOutgoingNodeIds.join("\u0000");
 
   useEffect(() => {
     const generation = generationRef.current + 1;
@@ -504,8 +504,8 @@ export function NodeContentHost({
   onManagedExtensionAction,
   nodeId,
   nodeName = null,
-  directIncomingNodeIds = [],
-  directOutgoingNodeIds = [],
+  directIncomingNodeIds,
+  directOutgoingNodeIds,
   processorId,
   sourceTruncated = false,
   variant,

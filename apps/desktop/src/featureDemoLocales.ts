@@ -3,7 +3,7 @@ type Steps = Record<0 | 1 | 2 | 3, { title: string; body: string; scene: string 
 export const featureDemoLocales: Record<"zh-CN" | "en-US", Record<FeatureOperationId, Steps>> = {
   "zh-CN": {
     templates: {
-      0: { title: "选择来源", body: "点击顶部“节点模板”，从已有节点准备模板。来源节点保持原样。", scene: "记录 A 是模板来源" },
+      0: { title: "选择来源", body: "点击侧栏“节点模板”，从已有节点准备模板。来源节点保持原样。", scene: "记录 A 是模板来源" },
       1: { title: "检查模板", body: "检查模板名称、正文和出站引用。已标记的秘密/TOTP 值会清空，注释保留；未标记的秘密仍需手工清理。", scene: "预览结构，不复制真实秘密" },
       2: { title: "保存并选用", body: "保存模板后，在已保存列表中选择它，填写新节点名称。若引用目标已删除，需要明确确认跳过。", scene: "选择模板，准备创建独立记录 C" },
       3: { title: "点击落点", body: "点击“到画布选择创建位置”，再点击空白画布。新节点及引用一起创建，可以一次撤销；修改模板不会改变旧节点。", scene: "新记录 C 引用共享节点 B" },
@@ -53,7 +53,7 @@ export const featureDemoLocales: Record<"zh-CN" | "en-US", Record<FeatureOperati
   },
   "en-US": {
     templates: {
-      0: { title: "Choose a source", body: "Open Node templates in the toolbar and prepare a template from an existing node. The source remains unchanged.", scene: "Record A is the template source" },
+      0: { title: "Choose a source", body: "Open Node templates in the sidebar and prepare a template from an existing node. The source remains unchanged.", scene: "Record A is the template source" },
       1: { title: "Review the template", body: "Review its name, content and outgoing references. Marked secret/TOTP values are cleared and notes retained. Remove unmarked secrets yourself.", scene: "Reuse structure, not real secrets" },
       2: { title: "Save and select", body: "Save, select the template, and enter a new node name. Deleted reference targets require explicit consent to skip.", scene: "Prepare independent record C" },
       3: { title: "Choose a position", body: "Choose creation position, then click empty canvas. The node and references form one undoable change. Later template edits do not modify existing nodes.", scene: "New record C references shared node B" },

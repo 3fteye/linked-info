@@ -130,6 +130,7 @@ async function openSyntheticMultiCanvasWorkspace(
   activeCanvasId: string,
   bookmarks: SyntheticBookmark[] = [],
   timeline: SyntheticTimeline | null = null,
+  references: SyntheticReference[] = [],
 ) {
   await page.addInitScript(
     ({
@@ -139,6 +140,7 @@ async function openSyntheticMultiCanvasWorkspace(
       syntheticCanvases,
       syntheticNodes,
       syntheticTimeline,
+      syntheticReferences,
     }) => {
       const seedMarker = `${storageKey}.playwright-multi-canvas-seeded`;
       if (sessionStorage.getItem(seedMarker) === "true") {
@@ -155,7 +157,7 @@ async function openSyntheticMultiCanvasWorkspace(
             name: node.name,
             content: node.content ?? `Generated test content for ${node.name}`,
           })),
-          references: [],
+          references: syntheticReferences,
           view: {
             activeCanvasId: syntheticActiveCanvasId,
             canvases: syntheticCanvases.map((canvas) => ({
@@ -192,6 +194,7 @@ async function openSyntheticMultiCanvasWorkspace(
       syntheticCanvases: canvases,
       syntheticNodes: nodes,
       syntheticTimeline: timeline,
+      syntheticReferences: references,
     },
   );
   await page.goto("/");
@@ -1097,6 +1100,7 @@ test("search scope and unmatched opacity preserve canvas context", async ({ page
   ]);
 
   const searchInput = page.getByTestId("node-search");
+  await page.getByTestId("filters-toggle").click();
   const searchScope = page.getByTestId("node-search-scope");
   const opacity = page.getByTestId("unmatched-node-opacity");
   const firstFlowNode = page.locator(`.react-flow__node[data-id="${nodes[0].id}"]`);
@@ -1272,6 +1276,7 @@ test("workspace search shows canvas memberships and navigates without creating p
   );
 
   const searchInput = page.getByTestId("node-search");
+  await page.getByTestId("filters-toggle").click();
   const locationScope = page.getByTestId("node-search-location-scope");
   await searchInput.fill("Global");
   await expect(page.locator(".node-search-result")).toHaveCount(2);
@@ -1340,6 +1345,7 @@ test("reference search can target nodes outside the current canvas filter", asyn
   const nodes = gridNodes(3, 1);
   await openSyntheticWorkspace(page, nodes);
   await page.getByTestId("node-search").fill(nodes[0].name);
+  await page.getByTestId("filters-toggle").click();
   await page.getByTestId("unmatched-node-opacity").fill("0");
 
   const sourceHandle = node(page, nodes[0].id).locator(".graph-handle-source");
@@ -1382,6 +1388,7 @@ test("incoming reference browser finds and focuses hidden source nodes", async (
   ]);
   const searchInput = page.getByTestId("node-search");
   await searchInput.fill(nodes[2].name);
+  await page.getByTestId("filters-toggle").click();
   await page.getByTestId("unmatched-node-opacity").fill("0");
 
   const firstSource = page.locator(
@@ -1420,6 +1427,7 @@ test("double-clicking an inline reference filter leaves every node visible", asy
   await openSyntheticWorkspace(page, nodes, [
     { sourceNodeId: nodes[0].id, targetNodeId: nodes[1].id },
   ]);
+  await page.getByTestId("filters-toggle").click();
   await page.getByTestId("unmatched-node-opacity").fill("0");
 
   const referenceChip = node(page, nodes[0].id).locator(
@@ -1436,12 +1444,274 @@ test("double-clicking an inline reference filter leaves every node visible", asy
   }
 });
 
+test("a sparse canvas bounds outgoing chips and keeps every target searchable and removable", async ({ page }) => {
+  const [source, ...targets] = gridNodes(1001, 1);
+  const last = targets[targets.length - 1];
+  const main = syntheticId(2001);
+  const references = targets.map((target) => ({ sourceNodeId: source.id, targetNodeId: target.id }));
+  await openSyntheticMultiCanvasWorkspace(page, [source, ...targets], [
+    { id: main, name: "Main", nodeIds: [source.id] },
+  ], main, [], null, references);
+
+  const card = node(page, source.id);
+  await expect(card.locator(".graph-node-reference-chip")).toHaveCount(6);
+  const browse = card.getByTestId("all-targets");
+  await expect(browse).toContainText("1000");
+  await browse.click();
+  await expect(page.getByTestId("relation-follow")).toHaveCount(30);
+  await page.getByTestId("inspector-query").fill(last.name);
+  await expect(page.getByTestId("relation-follow")).toHaveText(last.name);
+  await page.getByTestId("relation-filter").click();
+  await expect(page.locator(".active-reference-filter")).toContainText(last.name);
+  await browse.click();
+  await page.getByTestId("inspector-query").fill(last.name);
+  await page.getByTestId("relation-unlink").click();
+  await expect(browse).toContainText("999");
+  await expect.poll(async () => (await storedWorkspace(page)).references.length).toBe(999);
+  await page.getByTestId("inspector-close").click();
+  await page.keyboard.press("Control+z");
+  await expect(browse).toContainText("1000");
+});
+
+test("removing a visible reference preserves references to unplaced nodes", async ({ page }) => {
+  const [a, b, c] = gridNodes(3, 1);
+  const visible = { sourceNodeId: a.id, targetNodeId: b.id };
+  const elsewhere = { sourceNodeId: b.id, targetNodeId: c.id };
+  await openSyntheticWorkspace(page, [a, b, c], [visible, elsewhere]);
+  await node(page, c.id).click();
+  await page.keyboard.press("Delete");
+  await page.locator(".confirmation-dialog .danger-button").click();
+  await expect(node(page, c.id)).toHaveCount(0);
+  await expect.poll(async () => (await storedWorkspace(page))?.references).toEqual([visible, elsewhere]);
+  await node(page, a.id).locator(".graph-node-reference-remove").click();
+  await expect.poll(async () => (await storedWorkspace(page))?.references).toEqual([elsewhere]);
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await storedWorkspace(page))?.references).toEqual([visible, elsewhere]);
+  await page.reload();
+  await expect(node(page, a.id).locator(".graph-node-reference-remove")).toBeVisible();
+  await expect.poll(async () => (await storedWorkspace(page))?.references).toEqual([visible, elsewhere]);
+});
+
+test("node library distinguishes placement, incoming links and outgoing links without copying nodes", async ({ page }) => {
+  const [a, b, c] = gridNodes(3, 1);
+  const main = syntheticId(31);
+  const archive = syntheticId(32);
+  c.content = "[[li:secret]]synthetic-masked-payload[[/li]]";
+  await openSyntheticMultiCanvasWorkspace(page, [a, b, c], [
+    { id: main, name: "Main", nodeIds: [a.id] },
+    { id: archive, name: "Archive", nodeIds: [a.id, b.id] },
+  ], main);
+  await page.getByTestId("nodes-navigation").click();
+  await page.getByTestId("library-unplaced").click();
+  await expect(page.getByTestId("node-list-row")).toHaveCount(1);
+  await page.getByTestId("node-list-row").click();
+  await expect(page.getByTestId("node-inspector")).not.toContainText("synthetic-masked-payload");
+  await expect(page.getByTestId("inspector-edit")).toHaveCount(0);
+  await page.getByTestId("inspector-add").click();
+  await page.getByTestId("inspector-query").fill(a.name);
+  await page.getByTestId("reference-choice").click();
+  const link = { sourceNodeId: c.id, targetNodeId: a.id };
+  await expect.poll(async () => (await storedWorkspace(page)).references).toEqual([link]);
+  await page.getByTestId("relation-follow").click();
+  await expect(page.getByTestId("inspector-heading")).toHaveText(a.name);
+  await expect(page.getByTestId("inspector-locate")).toHaveCount(2);
+  await page.getByTestId("inspector-incoming").click();
+  await expect(page.getByTestId("relation-follow")).toHaveText(c.name);
+  await page.getByTestId("inspector-back").click();
+  await expect(page.getByTestId("inspector-heading")).toHaveText(c.name);
+  await page.getByTestId("relation-unlink").click();
+  await expect.poll(async () => (await storedWorkspace(page)).references).toEqual([]);
+  await page.getByTestId("library-undo").click();
+  await expect.poll(async () => (await storedWorkspace(page)).references).toEqual([link]);
+  await page.getByTestId("library-unlinked").click();
+  await expect(page.getByTestId("node-list-row")).toHaveCount(1);
+  await expect(page.getByTestId("node-list-row")).toContainText(b.name);
+  await page.getByTestId("node-list-row").click();
+  await page.getByTestId("inspector-edit").click();
+  await expect(page.getByTestId("canvas-select")).toHaveValue(archive);
+  await expect(node(page, b.id)).toHaveAttribute("data-editing", "true");
+  const snapshot = await storedWorkspace(page);
+  expect(snapshot.nodes).toHaveLength(3);
+  expect(snapshot.view.canvases.map((canvas: SyntheticCanvas) => canvas.id)).toEqual([main, archive]);
+  expect(snapshot.view.canvases[0].layout).toHaveLength(1);
+  expect(snapshot.view.canvases[1].layout).toHaveLength(2);
+});
+
+test("a cross-canvas source can be inspected, filtered and located from a card", async ({ page }) => {
+  const [a, b] = gridNodes(2, 1);
+  await openSyntheticWorkspace(page, [a, b], [{ sourceNodeId: b.id, targetNodeId: a.id }]);
+  await node(page, b.id).click();
+  await page.keyboard.press("Delete");
+  await page.locator(".confirmation-dialog .danger-button").click();
+  await expect(node(page, b.id)).toHaveCount(0);
+  await node(page, a.id).getByTestId("node-inspect").click();
+  await expect(page.getByTestId("relation-follow")).toHaveText(b.name);
+  await page.getByTestId("inspector-filter").click();
+  await expect(page.getByTestId("node-list-row")).toHaveCount(1);
+  await expect(page.getByTestId("node-list-row")).toContainText(b.name);
+  await page.getByTestId("node-list-row").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("node-inspector")).toHaveCount(0);
+  await expect(page.getByTestId("node-list-row")).toBeFocused();
+  await page.getByTestId("node-list-row").click();
+  await page.getByTestId("inspector-place").click();
+  await expect(node(page, b.id)).toBeVisible();
+  expect((await storedWorkspace(page)).references).toHaveLength(1);
+  await expect.poll(async () => (await storedWorkspace(page)).layout).toHaveLength(2);
+});
+
+test("queue can be hidden without discarding tasks and safety navigation reaches backup controls", async ({ page }) => {
+  await openSyntheticWorkspace(page, gridNodes(3, 1));
+  await page.keyboard.press("Control+a");
+  const actions = page.getByTestId("selection-actions");
+  await expect(actions).toBeVisible();
+  await actions.getByRole("button", { name: "Smart references" }).click();
+  await expect(page.locator(".smart-reference-queue-item")).toHaveCount(3);
+  await page.getByTestId("queue-collapse").click();
+  await expect(page.getByTestId("smart-reference-queue")).toHaveCount(0);
+  await page.getByTestId("queue-toggle").click();
+  await expect(page.locator(".smart-reference-queue-item")).toHaveCount(3);
+  await page.getByTestId("queue-settings").click();
+  await expect(page.getByTestId("settings-tab-smartReference")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("security-navigation").click();
+  await page.getByTestId("jump-security-remote").click();
+  await expect(page.locator("#security-remote")).toBeFocused();
+});
+
+test("a distant unplaced search result opens the correct library page without writing a position", async ({ page }) => {
+  const nodes = gridNodes(10, 10);
+  const canvasId = syntheticId(501);
+  await openSyntheticMultiCanvasWorkspace(page, nodes, [
+    { id: canvasId, name: "Main", nodeIds: [nodes[0].id] },
+  ], canvasId);
+  await page.getByTestId("node-search-location-scope").selectOption("workspace");
+  const search = page.getByTestId("node-search");
+  await search.fill("Synthetic");
+  await expect(page.locator(".node-search-results-header strong")).toHaveText("1 / 100");
+  await search.press("ArrowUp");
+  await expect(page.locator(".node-search-results-header strong")).toHaveText("100 / 100");
+  await search.press("Enter");
+  await expect(page.locator(`[data-node-list-id="${nodes[99].id}"]`)).toBeFocused();
+  expect((await storedWorkspace(page)).layout).toHaveLength(1);
+});
+
+test("placing existing content lists only missing positions and undo preserves the library", async ({ page }) => {
+  const [a, b] = gridNodes(2, 1);
+  await openSyntheticMultiCanvasWorkspace(page, [a, b], [
+    { id: syntheticId(301), name: "Main", nodeIds: [a.id] },
+    { id: syntheticId(302), name: "Archive", nodeIds: [b.id] },
+  ], syntheticId(301));
+  await page.getByTestId("canvas-add-existing").click();
+  await expect(page.getByTestId("node-list-row")).toHaveCount(1);
+  await expect(page.getByTestId("node-list-row")).toContainText(b.name);
+  await expect(page.getByTestId("node-delete-permanently")).toHaveCount(0);
+  await page.getByTestId("place-cancel").click();
+  expect((await storedWorkspace(page)).layout).toHaveLength(1);
+  await page.getByTestId("canvas-add-existing").click();
+  await page.getByTestId("library-place").click();
+  await expect(node(page, b.id)).toBeVisible();
+  await expect.poll(async () => (await storedWorkspace(page)).layout).toHaveLength(2);
+  await page.getByTestId("nodes-navigation").click();
+  await page.getByTestId("library-undo").click();
+  await expect.poll(async () => (await storedWorkspace(page)).layout).toHaveLength(1);
+  expect((await storedWorkspace(page)).nodes).toHaveLength(2);
+});
+
+for (const savedViewport of [true, false]) {
+  test(`inspector locates a shared node on a canvas ${savedViewport ? "with" : "without"} a saved viewport`, async ({ page }) => {
+    // Each index adds 20 px on both axes. Reversing puts the shared node 1200 px away.
+    const nodes = gridNodes(61, 1);
+    const shared = nodes[0];
+    const main = syntheticId(301);
+    const archive = syntheticId(302);
+    const viewport = { x: 0, y: 0, zoom: 1 };
+    await openSyntheticMultiCanvasWorkspace(page, nodes, [
+      { id: main, name: "Main", nodeIds: [shared.id], viewport },
+      {
+        id: archive,
+        name: "Archive",
+        nodeIds: nodes.map((item) => item.id).reverse(),
+        viewport: savedViewport ? viewport : null,
+      },
+    ], main);
+    await node(page, shared.id).getByTestId("node-inspect").click();
+    await page.getByTestId("inspector-locate").filter({ hasText: "Archive" }).click();
+    await expect(page.getByTestId("canvas-select")).toHaveValue(archive);
+    await expect(node(page, shared.id)).toHaveAttribute("data-selected", "true");
+    await expect(node(page, shared.id)).toBeInViewport({ ratio: 0.9 });
+  });
+}
+
+test("following a relationship reveals a filtered target without clearing the original search", async ({ page }) => {
+  const [a, b] = gridNodes(2, 1);
+  await openSyntheticWorkspace(page, [a, b], [{ sourceNodeId: a.id, targetNodeId: b.id }]);
+  await page.getByTestId("filters-toggle").click();
+  await page.getByTestId("unmatched-node-opacity").fill("0");
+  await page.getByTestId("node-search").fill(a.name);
+  await expect(node(page, b.id)).toBeHidden();
+  await page.getByTestId("node-search").blur();
+  await node(page, a.id).getByTestId("node-inspect").click();
+  await page.getByTestId("relation-follow").click();
+  await page.getByTestId("inspector-locate").click();
+  await expect(node(page, b.id)).toHaveAttribute("data-selected", "true");
+  await expect(page.getByTestId("node-search")).toHaveValue(a.name);
+  await expect(page.locator(".item-count")).toContainText("1 / 2");
+  await page.getByTestId("node-search").fill("no matches");
+  await expect(node(page, b.id)).toBeHidden();
+});
+
+test("the sidebar switches canvases and leaves a compact way back to the original", async ({ page }) => {
+  await openSyntheticWorkspace(page, gridNodes(1, 1));
+  const directory = page.getByTestId("sidebar-canvas");
+  const original = await page.getByTestId("canvas-select").inputValue();
+  await page.getByTestId("canvas-create").click();
+  await expect(directory).toHaveCount(2);
+  await expect(directory.last()).toHaveAttribute("aria-current", "true");
+  await page.getByTestId("nodes-navigation").click();
+  await directory.first().click();
+  await expect(page.getByTestId("canvas-select")).toHaveValue(original);
+  const canvas = page.getByTestId("graph-canvas");
+  const width = (await canvas.boundingBox())!.width;
+  await page.getByTestId("sidebar-toggle").click();
+  await expect(directory.first()).toBeHidden();
+  await expect.poll(async () => (await canvas.boundingBox())!.width).toBeGreaterThan(width);
+  await expect(page.getByTestId("canvas-select")).toHaveValue(original);
+  await page.getByTestId("sidebar-toggle").click();
+  await expect(directory.first()).toBeVisible();
+});
+
+test("zoom percentage follows the viewport and resets to actual size", async ({ page }) => {
+  await openSyntheticWorkspace(page, gridNodes(1, 1), [], { x: 0, y: 0, zoom: 0.75 });
+  const reset = page.getByRole("button", { name: "Reset to 100%" });
+  await expect(reset).toHaveText("75%");
+  await reset.click();
+  await expect(reset).toHaveText("100%");
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect(reset).toHaveText("120%");
+});
+
+test("a narrow empty canvas can create a node and reveal search filters", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await openSyntheticWorkspace(page, []);
+  const toggle = page.getByTestId("filters-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(page.getByTestId("node-search-scope")).toBeVisible();
+  await toggle.click();
+  await expect(page.getByTestId("node-search-scope")).toBeHidden();
+  await expect(page.locator(".workspace-header")).toBeInViewport({ ratio: 1 });
+  await page.locator(".graph-empty button").click();
+  await expect(page.locator(".graph-node-name-input")).toBeFocused();
+  await expect(page.locator(".graph-empty")).toHaveCount(0);
+});
+
 test("toolbar reference filters share browsing history and invalidate forward navigation", async ({ page }) => {
   const nodes = gridNodes(3, 1);
   await openSyntheticWorkspace(page, nodes, [
     { sourceNodeId: nodes[0].id, targetNodeId: nodes[1].id },
     { sourceNodeId: nodes[0].id, targetNodeId: nodes[2].id },
   ]);
+  await page.getByTestId("filters-toggle").click();
   const picker = page.locator(".reference-filter-picker select");
   const chips = page.locator(".active-reference-filter");
   await picker.selectOption(nodes[1].id);
@@ -1469,6 +1739,7 @@ test("following inline references replaces the browsing filter instead of accumu
     { sourceNodeId: nodes[0].id, targetNodeId: nodes[1].id },
     { sourceNodeId: nodes[1].id, targetNodeId: nodes[2].id },
   ]);
+  await page.getByTestId("filters-toggle").click();
   await page.getByTestId("unmatched-node-opacity").fill("0");
 
   await node(page, nodes[0].id).locator(".graph-node-reference-filter").click();
@@ -1673,6 +1944,36 @@ test("removing a reference commits the canvas active edit as a separate undo ste
     .toBe("Original content");
 });
 
+test("library navigation keeps conflicting drafts and commits corrected names before opening details", async ({ page }) => {
+  const [editing, other, unplaced] = gridNodes(3, 1);
+  const main = syntheticId(301);
+  await openSyntheticMultiCanvasWorkspace(page, [editing, other, unplaced], [
+    { id: main, name: "Main", nodeIds: [editing.id, other.id] },
+  ], main);
+  const editor = node(page, editing.id);
+  await editor.dblclick({ position: { x: 80, y: 24 } });
+  const input = editor.locator("input");
+  await input.fill(other.name);
+  await expect(editor.getByRole("alert")).toHaveText("This name already exists");
+
+  await page.getByTestId("nodes-navigation").click();
+  await expect(input).toHaveValue(other.name);
+  await expect(input).toBeFocused();
+  await expect(editor).toHaveAttribute("data-editing", "true");
+  await page.getByTestId("canvas-add-existing").click();
+  await expect(input).toHaveValue(other.name);
+  await page.getByTestId("settings-navigation").click();
+  await expect(input).toHaveValue(other.name);
+
+  await input.fill("Renamed node");
+  await page.getByTestId("nodes-navigation").click();
+  await page.getByTestId("node-list-row").filter({ hasText: "Renamed node" }).click();
+  await expect(page.getByTestId("inspector-heading")).toHaveText("Renamed node");
+  await page.getByTestId("inspector-close").click();
+  await page.getByTestId("library-undo").click();
+  await expect(page.getByTestId("node-list-row").filter({ hasText: editing.name })).toHaveCount(1);
+});
+
 test("an invalid editor draft blocks reference removal without losing the draft", async ({
   page,
 }) => {
@@ -1743,6 +2044,9 @@ test("multiple canvases share nodes while keeping placements independent", async
 
   await page.getByTestId("nodes-navigation").click();
   await page.getByTestId("node-list-row").click();
+  await expect(page.getByTestId("node-inspector")).toBeVisible();
+  expect((await storedWorkspace(page)).layout).toEqual([]);
+  await page.getByTestId("inspector-place").click();
   await expect(node(page, syntheticNode.id)).toBeVisible();
   await page.locator(".react-flow__pane").click({ position: { x: 700, y: 500 } });
   await node(page, syntheticNode.id).click();
@@ -2858,6 +3162,9 @@ test("smart arrangement normalizes width and saves one undoable layout step", as
     await expect(
       node(page, arrangedNodes[2].id).locator(".graph-node-fit-button"),
     ).toBeVisible();
+    for (const item of arrangedNodes) {
+      await expect(node(page, item.id)).toBeInViewport();
+    }
     const xByNodeId = new Map(
       arranged.layout.map((item: { nodeId: string; x: number }) => [item.nodeId, item.x]),
     );

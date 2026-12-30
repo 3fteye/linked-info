@@ -1925,6 +1925,9 @@ describe("App recovery transaction boundary", () => {
 
     await click("nodes-navigation");
     await click("node-list-row");
+    expect((await find("inspector-heading")).textContent).toBe("Global node");
+    expect(primary.view.canvases[1].layout).toEqual([]);
+    await click("inspector-place");
     expect((await find("mock-canvas")).textContent).toBe("Global node");
     expect(primary.view.canvases[1].layout).toEqual([
       expect.objectContaining({ nodeId: currentNodeId }),

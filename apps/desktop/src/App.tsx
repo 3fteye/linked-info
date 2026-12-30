@@ -17,13 +17,16 @@ import {
   Cpu,
   Database,
   Download,
-  FileText,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Redo2,
+  Undo2,
   Filter,
   Fingerprint,
   KeyRound,
   Keyboard,
   Languages,
-  Link2,
   LockKeyhole,
   Network,
   Palette,
@@ -32,7 +35,7 @@ import {
   Puzzle,
   RefreshCw,
   Search,
-  Settings,
+  SlidersHorizontal,
   Sparkles,
   ShieldCheck,
   Trash2,
@@ -40,6 +43,10 @@ import {
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import WorkspaceSidebar, { type WorkspaceView as ViewId } from "./WorkspaceSidebar";
+import { useWorkspaceDirectory, type ReferenceChange } from "./workspaceDirectory";
+import NodeLibrary, { type LibraryGroup } from "./NodeLibrary";
+import NodeInspector from "./NodeInspector";
 import GraphCanvas from "./GraphCanvas";
 import NodeTemplatesDialog from "./NodeTemplatesDialog";
 import { emptyCanvasNavigation, rememberCanvasLocation, traverseCanvasLocations, type CanvasNavigationLocation } from "./canvasNavigation";
@@ -81,8 +88,6 @@ import {
 import type { DocumentImportLlmGateway } from "./documentImport";
 import { useDocumentImport } from "./useDocumentImport";
 import {
-  NodeContentHost,
-  contentProcessorExtensionId,
   contentProcessorRegistry,
 } from "./contentProcessor";
 import { builtInJsonInspectorProcessorId } from "./builtinJsonInspector";
@@ -139,7 +144,6 @@ import {
   type ExtensionMetadataPayload,
   type InformationNode,
   type NodeLayout,
-  type NodeReference,
   type WorkspaceSnapshot,
   type WorkspaceCanvas,
   type WorkspaceLoadResult,
@@ -254,8 +258,9 @@ import {
 } from "./smartReferenceCache";
 import { reconcileSmartReferenceAcceptance } from "./smartReferenceAcceptance";
 import "./App.css";
+import "./workspace.css";
+import "./explorer.css";
 
-type ViewId = "canvas" | "nodes" | "settings";
 type SearchLocationScope = "canvas" | "workspace";
 type SettingsTabId =
   | "general"
@@ -424,19 +429,6 @@ const importFailureTranslationKeys: Record<WorkspaceImportFailure, string> = {
   invalidWorkspace: "backup.errors.invalidWorkspace",
 };
 
-const views = [
-  {
-    id: "canvas" as const,
-    labelKey: "navigation.canvas",
-    icon: Network,
-  },
-  {
-    id: "nodes" as const,
-    labelKey: "navigation.nodes",
-    icon: FileText,
-  },
-];
-
 const languageLabelKeys: Record<SupportedLanguage, string> = {
   "zh-CN": "language.zhCN",
   "en-US": "language.enUS",
@@ -497,6 +489,12 @@ function App({
   workspaceSecurityStatus,
 }: AppProps) {
   const { t, i18n } = useTranslation();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [libraryGroup, setLibraryGroup] = useState<LibraryGroup>("all");
+  const [inspectionPath, setInspectionPath] = useState<string[]>([]);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const inspectorOrigin = useRef<HTMLElement | null>(null);
   const [activeView, setActiveView] = useState<ViewId>("canvas");
   const [activeSettingsTab, setActiveSettingsTab] =
     useState<SettingsTabId>("general");
@@ -526,6 +524,7 @@ function App({
   const [storageProblemStatus, setStorageProblemStatus] = useState<string | null>(null);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const editingNodeIdRef = useRef<string | null>(null);
+  const [editorCommitBlockedNodeId, setEditorCommitBlockedNodeId] = useState<string | null>(null);
   const editBaselineRef = useRef<{
     nodeId: string;
     state: WorkspaceHistoryState;
@@ -768,7 +767,6 @@ function App({
   const [smartReferenceCacheMessage, setSmartReferenceCacheMessage] = useState<
     string | null
   >(null);
-  const currentView = views.find((view) => view.id === activeView) ?? views[0];
   const activeLanguage = i18n.resolvedLanguage ?? i18n.language;
   useEffect(() => {
     const navigate = (event: KeyboardEvent) => {
@@ -1373,26 +1371,8 @@ function App({
     };
   }, [persistenceReady, t]);
 
-  const referencedTargetIdsBySource = useMemo(() => {
-    const targetIdsBySource = new Map<string, Set<string>>();
-    for (const reference of workspace.references) {
-      const targetIds = targetIdsBySource.get(reference.sourceNodeId) ?? new Set<string>();
-      targetIds.add(reference.targetNodeId);
-      targetIdsBySource.set(reference.sourceNodeId, targetIds);
-    }
-    return targetIdsBySource;
-  }, [workspace.references]);
-
-  const referencingSourceIdsByTarget = useMemo(() => {
-    const sourceIdsByTarget = new Map<string, Set<string>>();
-    for (const reference of workspace.references) {
-      const sourceIds =
-        sourceIdsByTarget.get(reference.targetNodeId) ?? new Set<string>();
-      sourceIds.add(reference.sourceNodeId);
-      sourceIdsByTarget.set(reference.targetNodeId, sourceIds);
-    }
-    return sourceIdsByTarget;
-  }, [workspace.references]);
+  const directory = useWorkspaceDirectory(workspace.nodes, workspace.references);
+  const { outgoing: referencedTargetIdsBySource } = directory;
 
   const searchMatchedNodeIds = useMemo(
     () =>
@@ -1467,6 +1447,24 @@ function App({
     workspace.nodes,
   ]);
 
+  const library = useMemo(() => {
+    if (activeView !== "nodes") return null;
+    const counts = { all: filteredNodes.length, unnamed: 0, unplaced: 0, unlinked: 0, available: 0 };
+    const matches = filteredNodes.filter((node) => {
+      const unnamed = isUnnamedNode(node);
+      const unplaced = !canvasMembershipsByNodeId.has(node.id);
+      const available = !activeCanvasNodeIds.has(node.id);
+      if (available) counts.available++;
+      const unlinked = !directory.outgoing.has(node.id) && !directory.incoming.has(node.id);
+      if (unnamed) counts.unnamed++;
+      if (unplaced) counts.unplaced++;
+      if (unlinked) counts.unlinked++;
+      return libraryGroup === "all" || { unnamed, unplaced, unlinked, available }[libraryGroup];
+    });
+    return { counts, matches };
+  }, [activeView, filteredNodes, libraryGroup, canvasMembershipsByNodeId, activeCanvasNodeIds, directory]);
+  const visibleNodes = library?.matches ?? filteredNodes;
+
   const hasActiveNodeFilter =
     normalizeNodeName(deferredSearchTerm).length > 0 ||
     unnamedOnly ||
@@ -1478,11 +1476,10 @@ function App({
   }, [activeCanvas.id, activeCanvas.name]);
 
   const selectedReferenceFilterNodes = useMemo(() => {
-    const nodesById = new Map(workspace.nodes.map((node) => [node.id, node]));
     return referenceFilterNodeIds
-      .map((nodeId) => nodesById.get(nodeId))
+      .map((nodeId) => directory.byId.get(nodeId))
       .filter((node): node is InformationNode => node !== undefined);
-  }, [referenceFilterNodeIds, workspace.nodes]);
+  }, [directory.byId, referenceFilterNodeIds]);
 
   const availableReferenceFilterNodes = useMemo(() => {
     const selectedIds = new Set(referenceFilterNodeIds);
@@ -1571,7 +1568,7 @@ function App({
     () =>
       normalizeNodeName(deferredSearchTerm).length === 0
         ? []
-        : filteredNodes
+        : visibleNodes
             .filter(
               (node) =>
                 activeView !== "canvas" ||
@@ -1585,7 +1582,7 @@ function App({
       activeCanvasNodeIds,
       activeView,
       deferredSearchTerm,
-      filteredNodes,
+      visibleNodes,
       i18n.language,
       searchLocationScope,
     ],
@@ -1640,7 +1637,7 @@ function App({
       setNodeListFocusNodeId(null);
     }, 0);
     return () => window.clearTimeout(focusTimer);
-  }, [activeView, filteredNodes, nodeListFocusNodeId]);
+  }, [activeView, visibleNodes, nodeListFocusNodeId]);
 
   const contentMarkerOptions = useMemo(
     () =>
@@ -2495,6 +2492,7 @@ function App({
     smartReferenceQueueGenerationRef.current += 1;
     embeddingAnalyzer.clearCache();
     smartReferenceMemoryCacheRef.current.clear();
+    setTasksOpen(false);
     setSmartReferenceTasks([]);
     setSmartReferenceResult(null);
     setSmartReferenceStatus(null);
@@ -2863,6 +2861,7 @@ function App({
     if (unique.length === 0) {
       return;
     }
+    setTasksOpen(true);
     setSmartReferenceTasks((current) => {
       const queued = new Set(unique);
       const retained = current.filter(
@@ -3250,6 +3249,7 @@ function App({
     setEditingNodeId(null);
     editBaselineRef.current = null;
     const existingNodeIds = new Set(next.nodes.map((node) => node.id));
+    setInspectionPath((path) => path.filter((id) => existingNodeIds.has(id)));
     setReferenceFilterNodeIds((current) =>
       current.filter((nodeId) => existingNodeIds.has(nodeId)),
     );
@@ -3320,11 +3320,11 @@ function App({
     }
   }
 
-  function createNode(
-    position = defaultNodePosition(
+  function createNode(at?: { x: number; y: number }) {
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current) return;
+    const position = at ?? defaultNodePosition(
       activeWorkspaceCanvas(workspaceRef.current).layout.length,
-    ),
-  ) {
+    );
     const nodeId = crypto.randomUUID();
     const next = updateWorkspace(
       (current) => {
@@ -3346,6 +3346,8 @@ function App({
     };
     setActiveView("canvas");
     setEditingNodeId(nodeId);
+    setInspectionPath([]);
+    if (!at) requestCanvasFocus([nodeId]);
   }
 
   function createReferencedNode(
@@ -3389,8 +3391,9 @@ function App({
   }
 
   function editNode(nodeId: string) {
-    if (workspaceRef.current.nodes.some((node) => node.id === nodeId)) {
-      ensureNodeOnActiveCanvas(nodeId);
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current) return;
+    if (activeWorkspaceCanvas(workspaceRef.current).layout.some((item) => item.nodeId === nodeId)) {
+      setInspectionPath([]);
       bringNodeToFront(nodeId);
       editBaselineRef.current = {
         nodeId,
@@ -3452,6 +3455,7 @@ function App({
     ) {
       editBaselineRef.current = null;
     }
+    setInspectionPath((path) => path.filter((id) => !deletedNodeIds.has(id)));
     setReferenceFilterNodeIds((current) =>
       current.filter((currentNodeId) => !deletedNodeIds.has(currentNodeId)),
     );
@@ -3892,7 +3896,7 @@ function App({
     setEditingNodeId((current) => (current === nodeId ? null : current));
   }
 
-  function updateLayout(layout: NodeLayout[]) {
+  function updateLayout(layout: NodeLayout[], viewport?: CanvasViewport) {
     updateWorkspace(
       (current) => {
         const canvas = activeWorkspaceCanvas(current);
@@ -3900,6 +3904,7 @@ function App({
           ...current,
           view: updateWorkspaceCanvas(current.view, canvas.id, (item) => ({
             ...item,
+            viewport: viewport ?? item.viewport,
             layout,
           })),
         };
@@ -3908,11 +3913,16 @@ function App({
     );
   }
 
-  function updateReferences(references: NodeReference[]) {
-    updateWorkspace((current) => ({ ...current, references }), {
-      flushImmediately: true,
-      recordHistory: true,
-    });
+  function changeReference({ kind, sourceNodeId, targetNodeId }: ReferenceChange) {
+    if (!capsuleOwnerAliveRef.current) return;
+    updateWorkspace((current) => {
+      const references = kind === "add"
+        ? appendExistingNodeReference(current.nodes, current.references, sourceNodeId, targetNodeId)
+        : current.references.filter((item) =>
+            item.sourceNodeId !== sourceNodeId || item.targetNodeId !== targetNodeId,
+          );
+      return references.length === current.references.length ? current : { ...current, references };
+    }, { flushImmediately: true, recordHistory: true });
   }
 
   function updateViewport(viewport: CanvasViewport) {
@@ -3936,6 +3946,66 @@ function App({
     );
   }
 
+  function inspectNode(nodeId: string) {
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current || !directory.byId.has(nodeId)) return;
+    if (!finishEditBeforeNavigation()) return;
+    inspectorOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setTasksOpen(false);
+    setInspectionPath([nodeId]);
+  }
+
+  function closeInspector() {
+    setInspectionPath([]);
+    const origin = inspectorOrigin.current;
+    inspectorOrigin.current = null;
+    if (origin?.isConnected) origin.focus({ preventScroll: true });
+  }
+
+  // The editor's deferred blur handler cannot finish after the canvas unmounts.
+  function finishEditBeforeNavigation() {
+    if (editingNodeId === null) return true;
+    if (editorCommitBlockedNodeId === editingNodeId) {
+      document.querySelector<HTMLInputElement>('.graph-node-name-input[aria-invalid="true"]')
+        ?.focus({ preventScroll: true });
+      return false;
+    }
+    commitNode(editingNodeId);
+    return true;
+  }
+
+  function navigateView(view: ViewId) {
+    if (!finishEditBeforeNavigation()) return false;
+    setCanvasFocusRequest(null);
+    setNodeListFocusNodeId(null);
+    setTasksOpen(false);
+    setInspectionPath([]);
+    setSearchNavigationOpen(false);
+    setCanvasBookmarksOpen(false);
+    if (view === "nodes") setLibraryGroup("all");
+    setActiveView(view);
+    return true;
+  }
+
+  function openNodeLocation(nodeId: string, canvasId: string, edit = false) {
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current) return;
+    if (!canvasMembershipsByNodeId.get(nodeId)?.some((p) => p.canvasId === canvasId)) return;
+    setInspectionPath([]);
+    focusNodeOnCanvas(nodeId, canvasId);
+    if (edit) editNode(nodeId);
+  }
+
+  function placeExistingNode(nodeId: string) {
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current) return;
+    const current = workspaceRef.current;
+    if (!current.nodes.some((node) => node.id === nodeId) ||
+        activeWorkspaceCanvas(current).layout.some((item) => item.nodeId === nodeId)) return;
+    ensureNodeOnActiveCanvas(nodeId);
+    navigateView("canvas");
+    clearNodeFilters(false);
+    requestCanvasFocus([nodeId]);
+    showAppNotice(t("explorer.placed", { canvas: activeWorkspaceCanvas(current).name }));
+  }
+
   function currentNavigationLocation(): CanvasNavigationLocation {
     const canvas = activeWorkspaceCanvas(workspaceRef.current);
     return { canvasId: canvas.id, viewport: canvas.viewport, nodeId: searchNavigationNodeId,
@@ -3955,6 +4025,7 @@ function App({
   function navigateCanvasHistory(direction: "back" | "forward") {
     if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current || !persistenceReady || editingNodeId !== null || templatePlacement !== null || documentImport.choosingPlacement) return;
     const current = workspaceRef.current;
+    setInspectionPath([]);
     const step = traverseCanvasLocations(navigationHistoryRef.current, direction, currentNavigationLocation(), new Set(current.view.canvases.map((item) => item.id)));
     navigationHistoryRef.current = step.history;
     syncNavigationAvailability();
@@ -3982,6 +4053,8 @@ function App({
     ) {
       return;
     }
+    setInspectionPath([]);
+    setCanvasFocusRequest(null);
     if (recordNavigation) rememberNavigation();
     updateWorkspace(
       (current) => ({
@@ -4139,6 +4212,7 @@ function App({
   }
 
   function jumpToCanvasBookmark(bookmark: CanvasBookmark) {
+    if (!finishEditBeforeNavigation()) return;
     const current = workspaceRef.current;
     if (!current.view.canvases.some((canvas) => canvas.id === bookmark.canvasId)) {
       showAppNotice(t("canvases.bookmarkTargetMissing"));
@@ -4185,7 +4259,9 @@ function App({
     if (!memberships.some((item) => item.canvasId === canvasId)) {
       return;
     }
+    if (!finishEditBeforeNavigation()) return;
     rememberNavigation();
+    setInspectionPath([]);
     switchCanvas(canvasId, false);
     setSearchNavigationNodeId(nodeId);
     setActiveView("canvas");
@@ -4199,12 +4275,13 @@ function App({
       workspaceRef.current.view.activeCanvasId,
       preferredCanvasId,
     );
+    setSearchNavigationOpen(false);
     setSearchNavigationNodeId(nodeId);
     if (canvasId !== null) {
       focusNodeOnCanvas(nodeId, canvasId);
       return;
     }
-    setActiveView("nodes");
+    if (!navigateView("nodes")) return;
     setNodeListFocusNodeId(nodeId);
     showAppNotice(t("search.openedUnplacedNode"));
   }
@@ -5513,6 +5590,10 @@ function App({
     setPendingCanvasMembershipNodeId(null);
     setPendingWorkspaceDeletion(null);
     setCanvasFocusRequest(null);
+    setInspectionPath([]);
+    inspectorOrigin.current = null;
+    setLibraryGroup("all");
+    setFiltersOpen(false);
     setNodeListFocusNodeId(null);
     setCanvasNameEditing(false);
     setCanvasNameDraft(activeWorkspaceCanvas(next).name);
@@ -5940,8 +6021,21 @@ function App({
     });
   };
 
+  const previewOpen = pendingWorkspaceReplacement !== null ||
+    documentImport.preview !== null || pendingExtensionProposal !== null;
+  const selectingPosition = templatePlacement !== null || documentImport.choosingPlacement;
+  const showTools = activeView !== "settings" && !previewOpen && !selectingPosition;
+  const inspectedId = inspectionPath[inspectionPath.length - 1];
+  const inspected = showTools && editingNodeId === null ? directory.byId.get(inspectedId) : undefined;
+  const inspectedLocations = inspected ? canvasMembershipsByNodeId.get(inspected.id) ?? [] : [];
+  const inspectedProcessor = inspected ? workspace.view.contentProcessorByNodeId[inspected.id] ?? "text" : null;
+  const taskPanelVisible = tasksOpen && !previewOpen && !selectingPosition && smartReferenceResult === null;
+  const localResults = activeView === "canvas" && searchLocationScope === "canvas";
+  const matchCount = localResults ? canvasFilteredNodeIds.size : visibleNodes.length;
+  const totalCount = localResults ? canvasNodes.length : workspace.nodes.length;
+
   return (
-    <div className="app-shell" data-theme={appearanceTheme}>
+    <div className="app-shell" data-theme={appearanceTheme} data-collapsed={sidebarCollapsed}>
       {templatesOpen && pendingWorkspaceReplacement === null && !securityBusy && (
         <NodeTemplatesDialog workspace={workspace} onClose={() => setTemplatesOpen(false)} onSave={saveNodeTemplate}
           onDelete={(id) => {
@@ -5957,353 +6051,519 @@ function App({
             setActiveView("canvas");
           }} />
       )}
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Link2 size={18} strokeWidth={2.2} />
-          </span>
-          <span>{t("app.name")}</span>
-        </div>
-
-        <nav className="primary-nav" aria-label={t("workspace.label")}>
-          {views.map(({ id, labelKey, icon: Icon }) => (
-            <button
-              className="nav-item"
-              data-active={activeView === id}
-              data-testid={`${id}-navigation`}
-              disabled={pendingWorkspaceReplacement !== null}
-              key={id}
-              onClick={() => setActiveView(id)}
-              type="button"
-            >
-              <Icon size={18} />
-              <span>{t(labelKey)}</span>
-            </button>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          {capsuleHost.available && (
-            <button
-              className="nav-item"
-              data-testid="capsule-open"
-              disabled={pendingWorkspaceReplacement !== null || !persistenceReady}
-              onClick={() => void capsuleHost.open().catch(() => showAppNotice(t("capture.openFailed")))}
-              type="button"
-            >
-              <Pencil size={18} />
-              <span>{t("capsule.open")}</span>
-            </button>
-          )}
-          <div className="storage-status" title={t("storage.title")}>
-            <Database size={15} />
-            <span>{t("storage.local")}</span>
-          </div>
-          <button
-            className="nav-item"
-            data-active={activeView === "settings"}
-            data-testid="settings-navigation"
-            disabled={pendingWorkspaceReplacement !== null}
-            onClick={() => setActiveView("settings")}
-            type="button"
-          >
-            <Settings size={18} />
-            <span>{t("navigation.settings")}</span>
-          </button>
-        </div>
-      </aside>
+      <WorkspaceSidebar
+        view={activeView}
+        collapsed={sidebarCollapsed}
+        disabled={previewOpen || selectingPosition}
+        timelineId={workspace.view.timeline?.canvasId}
+        encrypted={workspaceSecurityStatus.encrypted}
+        queueCount={smartReferenceTasks.length}
+        queueOpen={taskPanelVisible}
+        onQueue={() => {
+          setTasksOpen((value) => !value);
+          setCanvasBookmarksOpen(false);
+        }}
+        onSecurity={() => {
+          if (!navigateView("settings")) return;
+          setActiveSettingsTab("dataSecurity");
+          document.querySelector(".settings-panel")?.scrollTo({ top: 0 });
+        }}
+        canvases={workspace.view.canvases}
+        currentId={activeCanvas.id}
+        nodeCount={workspace.nodes.length}
+        onToggle={() => setSidebarCollapsed((value) => !value)}
+        onNavigate={navigateView}
+        onSelect={(id) => { if (navigateView("canvas")) switchCanvas(id); }}
+        onCreate={() => { if (navigateView("canvas")) createCanvas(); }}
+        onImport={() => {
+          if (!finishEditBeforeNavigation()) return;
+          setTasksOpen(false);
+          documentImport.open();
+        }}
+        onTemplates={() => {
+          if (!finishEditBeforeNavigation()) return;
+          setTasksOpen(false);
+          setTemplatePlacement(null);
+          setTemplatesOpen(true);
+        }}
+        onCapture={capsuleHost.available
+          ? () => void capsuleHost.open().catch(() => showAppNotice(t("capture.openFailed")))
+          : undefined}
+      />
 
       <main className="workspace">
         <header className="workspace-header">
-          <div className="workspace-heading">
-            <p className="section-label">{t("workspace.label")}</p>
-            <h1>
-              {documentImport.preview !== null
-                ? t("documentImport.previewTitle")
-                : pendingWorkspaceReplacement !== null
-                ? t("backup.preview.title")
-                : activeView === "settings"
-                  ? t("navigation.settings")
-                  : t(currentView.labelKey)}
+          <div className="workspace-bar">
+            <h1 className={showTools && activeView === "canvas" ? "visually-hidden" : undefined}>
+              {documentImport.preview !== null ? t("documentImport.previewTitle")
+                : pendingExtensionProposal !== null ? t("extensions.proposal.previewTitle")
+                : pendingWorkspaceReplacement !== null ? t("backup.preview.title")
+                : activeView === "settings" ? t("navigation.settings")
+                : activeView === "nodes" ? t("explorer.library") : activeCanvas.name}
             </h1>
-          </div>
-
-          {activeView !== "settings" &&
-            pendingWorkspaceReplacement === null &&
-            documentImport.preview === null && (
-            <div className="workspace-actions">
-              {activeView === "canvas" && (
-                <div className="canvas-picker" data-testid="canvas-picker">
-                  {canvasNameEditing ? (
-                    <label className="canvas-name-field">
-                      <span className="visually-hidden">{t("canvases.name")}</span>
-                      <input
-                        aria-label={t("canvases.name")}
-                        autoFocus
-                        data-testid="canvas-name"
-                        maxLength={128}
-                        onBlur={commitCanvasName}
-                        onChange={(event) => setCanvasNameDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.currentTarget.blur();
-                          } else if (event.key === "Escape") {
-                            setCanvasNameDraft(activeCanvas.name);
-                            setCanvasNameEditing(false);
-                          }
-                        }}
-                        value={canvasNameDraft}
-                      />
-                    </label>
-                  ) : (
-                    <label>
-                      <span className="visually-hidden">{t("canvases.select")}</span>
+            {showTools && (
+              <>
+                {activeView === "canvas" && (
+                  <div className="canvas-history">
+                    {(["back", "forward"] as const).map((direction) => (
+                      <button className="rail-button" data-testid={"canvas-nav-" + direction}
+                        key={direction} type="button" aria-label={t(`canvasNavigation.${direction}`)}
+                        title={t(`canvasNavigation.${direction}`)}
+                        disabled={!navigationAvailability[direction] || editingNodeId !== null}
+                        onClick={() => navigateCanvasHistory(direction)}>
+                        {direction === "back" ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {activeView === "canvas" && (
+                  <div className="canvas-picker" data-testid="canvas-picker">
+                    {canvasNameEditing ? (
+                      <label className="canvas-name-field">
+                        <span className="visually-hidden">{t("canvases.name")}</span>
+                        <input
+                          aria-label={t("canvases.name")}
+                          autoFocus
+                          data-testid="canvas-name"
+                          maxLength={128}
+                          onBlur={commitCanvasName}
+                          onChange={(event) => setCanvasNameDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.currentTarget.blur();
+                            } else if (event.key === "Escape") {
+                              setCanvasNameDraft(activeCanvas.name);
+                              setCanvasNameEditing(false);
+                            }
+                          }}
+                          value={canvasNameDraft}
+                        />
+                      </label>
+                    ) : (
+                      <label className="canvas-selector">
+                        <span className="current-canvas-name" aria-hidden="true">{activeCanvas.name}</span>
+                        <ChevronDown aria-hidden="true" size={15} />
+                        <span className="visually-hidden">{t("canvases.select")}</span>
+                        <select
+                          aria-label={t("canvases.select")}
+                          data-testid="canvas-select"
+                          onChange={(event) => { if (finishEditBeforeNavigation()) switchCanvas(event.target.value); }}
+                          value={activeCanvas.id}
+                        >
+                          {workspace.view.canvases.map((canvas) => (
+                            <option key={canvas.id} value={canvas.id}>
+                              {canvas.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      aria-label={t("canvases.name")}
+                      className="icon-button"
+                      onClick={() => setCanvasNameEditing(true)}
+                      title={t("canvases.name")}
+                      type="button"
+                    >
+                      <Pencil aria-hidden="true" size={14} />
+                    </button>
+                    <button
+                      aria-label={t("canvases.delete")}
+                      className="icon-button danger-icon-button"
+                      data-testid="canvas-delete"
+                      disabled={workspace.view.canvases.length <= 1}
+                      onClick={() =>
+                        setPendingWorkspaceDeletion({
+                          kind: "canvas",
+                          canvasId: activeCanvas.id,
+                        })
+                      }
+                      title={t("canvases.delete")}
+                      type="button"
+                    >
+                      <Trash2 aria-hidden="true" size={15} />
+                    </button>
+                  </div>
+                )}
+                <span className="item-count">
+                  {hasActiveNodeFilter || (library && libraryGroup !== "all")
+                    ? t("workspace.filteredItemCount", { count: matchCount, total: totalCount })
+                    : t("workspace.itemCount", { count: totalCount })}
+                </span>
+                {activeView === "nodes" && (
+                  <div className="library-history">
+                    <button type="button" className="rail-button" data-testid="library-undo"
+                      disabled={!historyAvailability.canUndo} onClick={undoWorkspace}
+                      aria-label={t("actions.undo")} title={t("actions.undo")}><Undo2 size={16} /></button>
+                    <button type="button" className="rail-button" data-testid="library-redo"
+                      disabled={!historyAvailability.canRedo} onClick={redoWorkspace}
+                      aria-label={t("actions.redo")} title={t("actions.redo")}><Redo2 size={16} /></button>
+                  </div>
+                )}
+                <div className="node-search-control">
+                  {activeView === "canvas" && (
+                    <label className="scope-toggle" data-global={searchLocationScope === "workspace"}
+                      title={t("search.locationScopeLabel") + " · " + t(`search.locations.${searchLocationScope}`)}>
+                      <Network size={14} aria-hidden="true" />
+                      <span>{t(`search.locations.${searchLocationScope}`)}</span>
+                      <ChevronDown size={12} aria-hidden="true" />
                       <select
-                        aria-label={t("canvases.select")}
-                        data-testid="canvas-select"
-                        onChange={(event) => switchCanvas(event.target.value)}
-                        value={activeCanvas.id}
+                        aria-label={t("search.locationScopeLabel")}
+                        data-testid="node-search-location-scope"
+                        value={searchLocationScope}
+                        onChange={(event) => {
+                          setSearchLocationScope(event.target.value as SearchLocationScope);
+                          searchInputRef.current?.focus();
+                        }}
                       >
-                        {workspace.view.canvases.map((canvas) => (
-                          <option key={canvas.id} value={canvas.id}>
-                            {canvas.name}
-                          </option>
-                        ))}
+                        <option value="canvas">{t("search.locations.canvas")}</option>
+                        <option value="workspace">{t("search.locations.workspace")}</option>
                       </select>
                     </label>
                   )}
-                  <button
-                    aria-label={t("canvases.name")}
-                    className="icon-button"
-                    onClick={() => setCanvasNameEditing(true)}
-                    title={t("canvases.name")}
-                    type="button"
-                  >
-                    <Pencil aria-hidden="true" size={14} />
-                  </button>
-                  <button
-                    aria-label={t("canvases.create")}
-                    className="icon-button"
-                    data-testid="canvas-create"
-                    disabled={
-                      workspace.view.canvases.length >= maximumWorkspaceCanvasCount
-                    }
-                    onClick={createCanvas}
-                    title={t("canvases.create")}
-                    type="button"
-                  >
-                    <Plus aria-hidden="true" size={15} />
-                  </button>
-                  <button
-                    aria-label={t("canvases.delete")}
-                    className="icon-button danger-icon-button"
-                    data-testid="canvas-delete"
-                    disabled={workspace.view.canvases.length <= 1}
-                    onClick={() =>
-                      setPendingWorkspaceDeletion({
-                        kind: "canvas",
-                        canvasId: activeCanvas.id,
-                      })
-                    }
-                    title={t("canvases.delete")}
-                    type="button"
-                  >
-                    <Trash2 aria-hidden="true" size={15} />
-                  </button>
-                </div>
-              )}
-              {activeView === "canvas" && (
-                <div className="canvas-bookmark-control">
-                  <button
-                    aria-expanded={canvasBookmarksOpen}
-                    aria-label={t("canvases.bookmarks")}
-                    className="secondary-button canvas-bookmark-toggle"
-                    data-testid="canvas-bookmarks-toggle"
-                    onClick={() => {
-                      if (canvasBookmarksOpen) {
-                        finishCanvasBookmarkRename();
+                  <label className="search-field">
+                    <Search aria-hidden="true" size={16} />
+                    <span className="visually-hidden">{t("search.label")}</span>
+                    <input
+                      aria-activedescendant={
+                        searchNavigationOpen && searchNavigationNodeId !== null
+                          ? `node-search-result-${searchNavigationNodeId}`
+                          : undefined
                       }
-                      setCanvasBookmarksOpen((current) => !current);
-                    }}
-                    title={t("canvases.bookmarks")}
-                    type="button"
-                  >
-                    <Bookmark aria-hidden="true" size={15} />
-                    <span>{canvasBookmarks.length}</span>
-                  </button>
-                  {canvasBookmarksOpen && (
-                    <div
-                      aria-label={t("canvases.bookmarks")}
-                      className="canvas-bookmark-popover"
-                      data-testid="canvas-bookmarks-popover"
-                      role="dialog"
-                    >
-                      <div className="canvas-bookmark-create">
-                        <input
-                          aria-label={t("canvases.bookmarkName")}
-                          data-testid="canvas-bookmark-name"
-                          maxLength={128}
-                          onChange={(event) => setCanvasBookmarkName(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              saveCanvasBookmark();
-                            }
-                          }}
-                          placeholder={t("canvases.bookmarkNamePlaceholder")}
-                          value={canvasBookmarkName}
-                        />
-                        <button
-                          aria-label={t("canvases.saveBookmark")}
-                          className="icon-button"
-                          data-testid="canvas-bookmark-save"
-                          onClick={saveCanvasBookmark}
-                          title={t("canvases.saveBookmark")}
-                          type="button"
-                        >
-                          <Bookmark aria-hidden="true" size={15} />
-                        </button>
-                      </div>
-                      {canvasBookmarks.length === 0 ? (
-                        <p className="canvas-bookmark-empty">
-                          {t("canvases.noBookmarks")}
-                        </p>
-                      ) : (
-                        <div className="canvas-bookmark-list">
-                          {canvasBookmarks.map((bookmark) => {
-                            const canvas = workspace.view.canvases.find(
-                              (item) => item.id === bookmark.canvasId,
-                            );
-                            const editing = canvasBookmarkEditingId === bookmark.id;
+                      aria-autocomplete="list"
+                      aria-controls="node-search-results"
+                      aria-expanded={
+                        searchNavigationOpen && searchNavigationNodes.length > 0
+                      }
+                      role="combobox"
+                      data-testid="node-search"
+                      onBlur={() => {
+                        window.setTimeout(() => setSearchNavigationOpen(false), 0);
+                      }}
+                      onChange={(event) => {
+                        setSearchTerm(event.target.value);
+                        setSearchNavigationOpen(true);
+                      }}
+                      onFocus={() => setSearchNavigationOpen(true)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                          event.preventDefault();
+                          setSearchNavigationOpen(true);
+                          moveSearchNavigation(event.key === "ArrowDown" ? 1 : -1);
+                          return;
+                        }
+                        if (
+                          event.key === "Enter" &&
+                          searchTerm === deferredSearchTerm &&
+                          activeSearchNavigationIndex >= 0 &&
+                          searchNavigationNodeId !== null
+                        ) {
+                          event.preventDefault();
+                          focusSearchResult(searchNavigationNodeId);
+                          return;
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          setSearchTerm("");
+                          setSearchNavigationOpen(false);
+                          event.currentTarget.blur();
+                        }
+                      }}
+                      placeholder={t(`search.placeholders.${searchScope}`)}
+                      ref={searchInputRef}
+                      value={searchTerm}
+                    />
+                    {!searchTerm && <kbd aria-hidden="true">{t("workspace.searchShortcut")}</kbd>}
+                  </label>
+                  {searchTerm && (
+                    <button type="button" className="search-clear" aria-label={t("workspace.clearSearch")}
+                      onClick={() => { setSearchTerm(""); searchInputRef.current?.focus(); }}>
+                      <X size={14} />
+                    </button>
+                  )}
+                  {searchNavigationOpen &&
+                    normalizeNodeName(deferredSearchTerm).length > 0 &&
+                    searchNavigationNodes.length > 0 && (
+                      <div
+                        aria-label={t("search.navigationLabel")}
+                        className="node-search-results"
+                        data-testid="node-search-results"
+                        id="node-search-results"
+                        role="listbox"
+                      >
+                        <div className="node-search-results-header">
+                          <strong>
+                            {t("search.navigationIndex", {
+                              current: activeSearchNavigationIndex + 1,
+                              total: searchNavigationNodes.length,
+                            })}
+                          </strong>
+                          <span>{t("search.navigationHint")}</span>
+                        </div>
+                        <div className="node-search-results-list">
+                          {searchNavigationWindow.nodes.map((node, index) => {
+                            const absoluteIndex = searchNavigationWindow.start + index;
+                            const active = node.id === searchNavigationNodeId;
+                            const memberships =
+                              canvasMembershipsByNodeId.get(node.id) ?? [];
+                            const showMemberships =
+                              activeView !== "canvas" ||
+                              searchLocationScope === "workspace";
                             return (
                               <div
-                                className="canvas-bookmark-item"
-                                data-testid="canvas-bookmark-item"
-                                key={bookmark.id}
+                                aria-selected={active}
+                                className="node-search-result"
+                                data-active={active}
+                                id={`node-search-result-${node.id}`}
+                                key={node.id}
+                                role="option"
                               >
-                                {editing ? (
-                                  <input
-                                    autoFocus
-                                    aria-label={t("canvases.bookmarkName")}
-                                    className="canvas-bookmark-rename-input"
-                                    onChange={(event) =>
-                                      setCanvasBookmarkRenameDraft(
-                                        event.target.value,
-                                      )
-                                    }
-                                    onBlur={finishCanvasBookmarkRename}
-                                    onKeyDown={(event) => {
-                                      if (event.key === "Enter") {
-                                        event.preventDefault();
-                                        renameCanvasBookmark(
-                                          bookmark.id,
-                                          canvasBookmarkRenameDraft,
-                                        );
-                                        finishCanvasBookmarkRename();
-                                      } else if (event.key === "Escape") {
-                                        finishCanvasBookmarkRename();
-                                      }
-                                    }}
-                                    value={canvasBookmarkRenameDraft}
-                                  />
-                                ) : (
-                                  <button
-                                    className="canvas-bookmark-jump"
-                                    data-testid="canvas-bookmark-jump"
-                                    onClick={() => jumpToCanvasBookmark(bookmark)}
-                                    type="button"
-                                  >
-                                    <strong>{bookmark.name}</strong>
-                                    <span>
-                                      {canvas?.name ??
-                                        t("canvases.bookmarkTargetMissing")}
-                                    </span>
-                                  </button>
+                                <button
+                                  className="node-search-result-main"
+                                  onClick={() => focusSearchResult(node.id)}
+                                  onMouseDown={(event) => event.preventDefault()}
+                                  type="button"
+                                >
+                                  <span>{absoluteIndex + 1}</span>
+                                  <strong>
+                                    {nodeDisplayLabel(
+                                      node,
+                                      t("nodes.unnamed"),
+                                      t("nodes.noContent"),
+                                    )}
+                                  </strong>
+                                </button>
+                                {showMemberships && (
+                                  <div className="node-search-result-memberships">
+                                    {memberships.length === 0 ? (
+                                      <span>{t("search.unplaced")}</span>
+                                    ) : (
+                                      memberships.map((membership) => (
+                                        <button
+                                          aria-label={t("search.focusOnCanvas", {
+                                            canvas: membership.canvasName,
+                                          })}
+                                          data-testid="node-search-result-canvas"
+                                          data-current={
+                                            membership.canvasId === activeCanvas.id
+                                          }
+                                          key={membership.canvasId}
+                                          onClick={() =>
+                                            focusSearchResult(
+                                              node.id,
+                                              membership.canvasId,
+                                            )
+                                          }
+                                          onMouseDown={(event) =>
+                                            event.preventDefault()
+                                          }
+                                          type="button"
+                                        >
+                                          {membership.canvasName}
+                                        </button>
+                                      ))
+                                    )}
+                                  </div>
                                 )}
-                                <div className="canvas-bookmark-actions">
-                                  <button
-                                    aria-label={t("canvases.renameBookmark", {
-                                      name: bookmark.name,
-                                    })}
-                                    className="icon-button"
-                                    data-testid="canvas-bookmark-rename"
-                                    onClick={() => {
-                                      setCanvasBookmarkRenameDraft(bookmark.name);
-                                      setCanvasBookmarkEditingId(bookmark.id);
-                                    }}
-                                    title={t("canvases.renameBookmark", {
-                                      name: bookmark.name,
-                                    })}
-                                    type="button"
-                                  >
-                                    <Pencil aria-hidden="true" size={13} />
-                                  </button>
-                                  <button
-                                    aria-label={t("canvases.updateBookmark", {
-                                      name: bookmark.name,
-                                    })}
-                                    className="icon-button"
-                                    data-testid="canvas-bookmark-update"
-                                    onClick={() => updateCanvasBookmark(bookmark.id)}
-                                    title={t("canvases.updateBookmark", {
-                                      name: bookmark.name,
-                                    })}
-                                    type="button"
-                                  >
-                                    <RefreshCw aria-hidden="true" size={13} />
-                                  </button>
-                                  <button
-                                    aria-label={t("canvases.deleteBookmark", {
-                                      name: bookmark.name,
-                                    })}
-                                    className="icon-button danger-icon-button"
-                                    data-testid="canvas-bookmark-delete"
-                                    onClick={() => deleteCanvasBookmark(bookmark.id)}
-                                    title={t("canvases.deleteBookmark", {
-                                      name: bookmark.name,
-                                    })}
-                                    type="button"
-                                  >
-                                    <Trash2 aria-hidden="true" size={13} />
-                                  </button>
-                                </div>
                               </div>
                             );
                           })}
                         </div>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
                 </div>
-              )}
-              <div
-                className="node-search-control"
-                data-has-location-scope={activeView === "canvas"}
-              >
+                <button type="button" className="rail-button filter-toggle" data-testid="filters-toggle"
+                  aria-label={t("workspace.filters")}
+                  title={t(filtersOpen ? "explorer.hideFilter" : "workspace.filters")}
+                  aria-expanded={filtersOpen} aria-controls="workspace-filters"
+                  data-active={unnamedOnly || referenceFilterNodeIds.length > 0}
+                  onClick={() => { setFiltersOpen((open) => !open); setSearchNavigationOpen(false); }}>
+                  <SlidersHorizontal size={17} />
+                  <span>{t("explorer.filters")}</span>
+                </button>
                 {activeView === "canvas" && (
-                  <label className="search-location-picker">
-                    <span className="visually-hidden">
-                      {t("search.locationScopeLabel")}
-                    </span>
-                    <select
-                      aria-label={t("search.locationScopeLabel")}
-                      data-testid="node-search-location-scope"
-                      onChange={(event) =>
-                        setSearchLocationScope(
-                          event.target.value as SearchLocationScope,
-                        )
-                      }
-                      value={searchLocationScope}
+                  <div className="canvas-bookmark-control">
+                    <button
+                      aria-expanded={canvasBookmarksOpen}
+                      aria-label={t("canvases.bookmarks")}
+                      className="secondary-button canvas-bookmark-toggle"
+                      data-testid="canvas-bookmarks-toggle"
+                      onClick={() => {
+                        if (canvasBookmarksOpen) {
+                          finishCanvasBookmarkRename();
+                        }
+                        setCanvasBookmarksOpen((current) => !current);
+                      }}
+                      title={t("canvases.bookmarks")}
+                      type="button"
                     >
-                      <option value="canvas">
-                        {t("search.locations.canvas")}
-                      </option>
-                      <option value="workspace">
-                        {t("search.locations.workspace")}
-                      </option>
-                    </select>
-                  </label>
+                      <Bookmark aria-hidden="true" size={17} />
+                      {canvasBookmarks.length > 0 && <span>{canvasBookmarks.length}</span>}
+                    </button>
+                    {canvasBookmarksOpen && (
+                      <div
+                        aria-label={t("canvases.bookmarks")}
+                        className="canvas-bookmark-popover"
+                        data-testid="canvas-bookmarks-popover"
+                        role="dialog"
+                      >
+                        <div className="canvas-bookmark-create">
+                          <input
+                            aria-label={t("canvases.bookmarkName")}
+                            data-testid="canvas-bookmark-name"
+                            maxLength={128}
+                            onChange={(event) => setCanvasBookmarkName(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                saveCanvasBookmark();
+                              }
+                            }}
+                            placeholder={t("canvases.bookmarkNamePlaceholder")}
+                            value={canvasBookmarkName}
+                          />
+                          <button
+                            aria-label={t("canvases.saveBookmark")}
+                            className="icon-button"
+                            data-testid="canvas-bookmark-save"
+                            onClick={saveCanvasBookmark}
+                            title={t("canvases.saveBookmark")}
+                            type="button"
+                          >
+                            <Bookmark aria-hidden="true" size={15} />
+                          </button>
+                        </div>
+                        {canvasBookmarks.length === 0 ? (
+                          <p className="canvas-bookmark-empty">
+                            {t("canvases.noBookmarks")}
+                          </p>
+                        ) : (
+                          <div className="canvas-bookmark-list">
+                            {canvasBookmarks.map((bookmark) => {
+                              const canvas = workspace.view.canvases.find(
+                                (item) => item.id === bookmark.canvasId,
+                              );
+                              const editing = canvasBookmarkEditingId === bookmark.id;
+                              return (
+                                <div
+                                  className="canvas-bookmark-item"
+                                  data-testid="canvas-bookmark-item"
+                                  key={bookmark.id}
+                                >
+                                  {editing ? (
+                                    <input
+                                      autoFocus
+                                      aria-label={t("canvases.bookmarkName")}
+                                      className="canvas-bookmark-rename-input"
+                                      onChange={(event) =>
+                                        setCanvasBookmarkRenameDraft(
+                                          event.target.value,
+                                        )
+                                      }
+                                      onBlur={finishCanvasBookmarkRename}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Enter") {
+                                          event.preventDefault();
+                                          renameCanvasBookmark(
+                                            bookmark.id,
+                                            canvasBookmarkRenameDraft,
+                                          );
+                                          finishCanvasBookmarkRename();
+                                        } else if (event.key === "Escape") {
+                                          finishCanvasBookmarkRename();
+                                        }
+                                      }}
+                                      value={canvasBookmarkRenameDraft}
+                                    />
+                                  ) : (
+                                    <button
+                                      className="canvas-bookmark-jump"
+                                      data-testid="canvas-bookmark-jump"
+                                      onClick={() => jumpToCanvasBookmark(bookmark)}
+                                      type="button"
+                                    >
+                                      <strong>{bookmark.name}</strong>
+                                      <span>
+                                        {canvas?.name ??
+                                          t("canvases.bookmarkTargetMissing")}
+                                      </span>
+                                    </button>
+                                  )}
+                                  <div className="canvas-bookmark-actions">
+                                    <button
+                                      aria-label={t("canvases.renameBookmark", {
+                                        name: bookmark.name,
+                                      })}
+                                      className="icon-button"
+                                      data-testid="canvas-bookmark-rename"
+                                      onClick={() => {
+                                        setCanvasBookmarkRenameDraft(bookmark.name);
+                                        setCanvasBookmarkEditingId(bookmark.id);
+                                      }}
+                                      title={t("canvases.renameBookmark", {
+                                        name: bookmark.name,
+                                      })}
+                                      type="button"
+                                    >
+                                      <Pencil aria-hidden="true" size={13} />
+                                    </button>
+                                    <button
+                                      aria-label={t("canvases.updateBookmark", {
+                                        name: bookmark.name,
+                                      })}
+                                      className="icon-button"
+                                      data-testid="canvas-bookmark-update"
+                                      onClick={() => updateCanvasBookmark(bookmark.id)}
+                                      title={t("canvases.updateBookmark", {
+                                        name: bookmark.name,
+                                      })}
+                                      type="button"
+                                    >
+                                      <RefreshCw aria-hidden="true" size={13} />
+                                    </button>
+                                    <button
+                                      aria-label={t("canvases.deleteBookmark", {
+                                        name: bookmark.name,
+                                      })}
+                                      className="icon-button danger-icon-button"
+                                      data-testid="canvas-bookmark-delete"
+                                      onClick={() => deleteCanvasBookmark(bookmark.id)}
+                                      title={t("canvases.deleteBookmark", {
+                                        name: bookmark.name,
+                                      })}
+                                      type="button"
+                                    >
+                                      <Trash2 aria-hidden="true" size={13} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
+                <button
+                  className="primary-button header-create-button"
+                  aria-label={activeView === "nodes" ? t("explorer.libraryNew", { canvas: activeCanvas.name }) : t("actions.newNode")}
+                  title={t("explorer.libraryNew", { canvas: activeCanvas.name })}
+                  onClick={() => { clearNodeFilters(false); createNode(); }}
+                  type="button"
+                >
+                  <Plus size={16} />
+                  <span>{activeView === "nodes"
+                    ? t("explorer.libraryNew", { canvas: activeCanvas.name })
+                    : t("actions.newNode")}</span>
+                </button>
+              </>
+            )}
+          </div>
+          {showTools && (
+            <>
+              <div id="workspace-filters" className="workspace-filters" hidden={!filtersOpen}>
                 <label className="search-scope-picker">
                   <span className="visually-hidden">{t("search.scopeLabel")}</span>
                   <select
@@ -6319,174 +6579,6 @@ function App({
                     <option value="both">{t("search.scopes.both")}</option>
                   </select>
                 </label>
-                <label className="search-field">
-                  <Search aria-hidden="true" size={16} />
-                  <span className="visually-hidden">{t("search.label")}</span>
-                  <input
-                    aria-activedescendant={
-                      searchNavigationOpen && searchNavigationNodeId !== null
-                        ? `node-search-result-${searchNavigationNodeId}`
-                        : undefined
-                    }
-                    aria-autocomplete="list"
-                    aria-controls="node-search-results"
-                    aria-expanded={
-                      searchNavigationOpen && searchNavigationNodes.length > 0
-                    }
-                    role="combobox"
-                    data-testid="node-search"
-                    onBlur={() => {
-                      window.setTimeout(() => setSearchNavigationOpen(false), 0);
-                    }}
-                    onChange={(event) => {
-                      setSearchTerm(event.target.value);
-                      setSearchNavigationOpen(true);
-                    }}
-                    onFocus={() => setSearchNavigationOpen(true)}
-                    onKeyDown={(event) => {
-                      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                        event.preventDefault();
-                        setSearchNavigationOpen(true);
-                        moveSearchNavigation(event.key === "ArrowDown" ? 1 : -1);
-                        return;
-                      }
-                      if (
-                        event.key === "Enter" &&
-                        searchNavigationNodeId !== null
-                      ) {
-                        event.preventDefault();
-                        focusSearchResult(searchNavigationNodeId);
-                        return;
-                      }
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        setSearchTerm("");
-                        setSearchNavigationOpen(false);
-                        event.currentTarget.blur();
-                      }
-                    }}
-                    placeholder={t(`search.placeholders.${searchScope}`)}
-                    ref={searchInputRef}
-                    value={searchTerm}
-                  />
-                </label>
-                {searchNavigationOpen &&
-                  normalizeNodeName(deferredSearchTerm).length > 0 &&
-                  searchNavigationNodes.length > 0 && (
-                    <div
-                      aria-label={t("search.navigationLabel")}
-                      className="node-search-results"
-                      data-testid="node-search-results"
-                      id="node-search-results"
-                      role="listbox"
-                    >
-                      <div className="node-search-results-header">
-                        <strong>
-                          {t("search.navigationIndex", {
-                            current: activeSearchNavigationIndex + 1,
-                            total: searchNavigationNodes.length,
-                          })}
-                        </strong>
-                        <span>{t("search.navigationHint")}</span>
-                      </div>
-                      <div className="node-search-results-list">
-                        {searchNavigationWindow.nodes.map((node, index) => {
-                          const absoluteIndex = searchNavigationWindow.start + index;
-                          const active = node.id === searchNavigationNodeId;
-                          const memberships =
-                            canvasMembershipsByNodeId.get(node.id) ?? [];
-                          const showMemberships =
-                            activeView !== "canvas" ||
-                            searchLocationScope === "workspace";
-                          return (
-                            <div
-                              aria-selected={active}
-                              className="node-search-result"
-                              data-active={active}
-                              id={`node-search-result-${node.id}`}
-                              key={node.id}
-                              role="option"
-                            >
-                              <button
-                                className="node-search-result-main"
-                                onClick={() => focusSearchResult(node.id)}
-                                onMouseDown={(event) => event.preventDefault()}
-                                type="button"
-                              >
-                                <span>{absoluteIndex + 1}</span>
-                                <strong>
-                                  {nodeDisplayLabel(
-                                    node,
-                                    t("nodes.unnamed"),
-                                    t("nodes.noContent"),
-                                  )}
-                                </strong>
-                              </button>
-                              {showMemberships && (
-                                <div className="node-search-result-memberships">
-                                  {memberships.length === 0 ? (
-                                    <span>{t("search.unplaced")}</span>
-                                  ) : (
-                                    memberships.map((membership) => (
-                                      <button
-                                        aria-label={t("search.focusOnCanvas", {
-                                          canvas: membership.canvasName,
-                                        })}
-                                        data-testid="node-search-result-canvas"
-                                        data-current={
-                                          membership.canvasId === activeCanvas.id
-                                        }
-                                        key={membership.canvasId}
-                                        onClick={() =>
-                                          focusSearchResult(
-                                            node.id,
-                                            membership.canvasId,
-                                          )
-                                        }
-                                        onMouseDown={(event) =>
-                                          event.preventDefault()
-                                        }
-                                        type="button"
-                                      >
-                                        {membership.canvasName}
-                                      </button>
-                                    ))
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-              </div>
-              {activeView === "canvas" && (
-                <label
-                  className="unmatched-opacity-control"
-                  title={t("search.unmatchedOpacityHint")}
-                >
-                  <span>{t("search.unmatchedOpacity")}</span>
-                  <input
-                    aria-label={t("search.unmatchedOpacity")}
-                    data-testid="unmatched-node-opacity"
-                    max="100"
-                    min="0"
-                    onChange={(event) =>
-                      setUnmatchedNodeOpacity(Number(event.target.value))
-                    }
-                    step="5"
-                    type="range"
-                    value={unmatchedNodeOpacity}
-                  />
-                  <output>
-                    {unmatchedNodeOpacity === 0
-                      ? t("search.hidden")
-                      : t("search.opacityValue", { value: unmatchedNodeOpacity })}
-                  </output>
-                </label>
-              )}
-              <div className="reference-filter-area">
                 <label className="reference-filter-picker">
                   <Filter aria-hidden="true" size={15} />
                   <span className="visually-hidden">{t("filters.referencePicker")}</span>
@@ -6508,11 +6600,52 @@ function App({
                     ))}
                   </select>
                 </label>
-                {selectedReferenceFilterNodes.length > 0 && (
+                <label className="unnamed-filter">
+                  <input
+                    aria-label={t("filters.unnamedOnly")}
+                    checked={unnamedOnly}
+                    onChange={(event) => setUnnamedOnly(event.target.checked)}
+                    type="checkbox"
+                  />
+                  <span>{t("filters.unnamedOnly")}</span>
+                </label>
+                {activeView === "canvas" && (
+                  <label
+                    className="unmatched-opacity-control"
+                    title={t("search.unmatchedOpacityHint")}
+                  >
+                    <span>{t("search.unmatchedOpacity")}</span>
+                    <input
+                      aria-label={t("search.unmatchedOpacity")}
+                      data-testid="unmatched-node-opacity"
+                      max="100"
+                      min="0"
+                      onChange={(event) =>
+                        setUnmatchedNodeOpacity(Number(event.target.value))
+                      }
+                      step="5"
+                      type="range"
+                      value={unmatchedNodeOpacity}
+                    />
+                    <output>
+                      {unmatchedNodeOpacity === 0
+                        ? t("search.hidden")
+                        : t("search.opacityValue", { value: unmatchedNodeOpacity })}
+                    </output>
+                  </label>
+                )}
+              </div>
+              {(selectedReferenceFilterNodes.length > 0 || unnamedOnly) && (
                   <div
                     aria-label={t("filters.activeReferences")}
                     className="active-reference-filters"
                   >
+                    {unnamedOnly && (
+                      <button className="active-reference-filter" type="button" onClick={() => setUnnamedOnly(false)}>
+                        {t("filters.unnamedOnly")}<X size={12} />
+                      </button>
+                    )}
+                    {selectedReferenceFilterNodes.length > 0 && <strong>{t("explorer.and")}</strong>}
                     {selectedReferenceFilterNodes.map((node) => {
                       const label = nodeDisplayLabel(
                         node,
@@ -6533,80 +6666,22 @@ function App({
                         </button>
                       );
                     })}
-                    {selectedReferenceFilterNodes.length > 1 && (
+                    {(selectedReferenceFilterNodes.length > 1 || unnamedOnly) && (
                       <button
                         className="clear-reference-filters"
-                        onClick={() => changeReferenceFilters([])}
+                        onClick={() => clearNodeFilters()}
                         type="button"
                       >
-                        {t("filters.clearReferences")}
+                        {t("explorer.clear")}
                       </button>
                     )}
                   </div>
                 )}
-              </div>
-              <label className="unnamed-filter">
-                <input
-                  aria-label={t("filters.unnamedOnly")}
-                  checked={unnamedOnly}
-                  onChange={(event) => setUnnamedOnly(event.target.checked)}
-                  type="checkbox"
-                />
-                <span>{t("filters.unnamedOnly")}</span>
-              </label>
-              <span className="item-count">
-                {activeView === "canvas" && searchLocationScope === "workspace"
-                  ? hasActiveNodeFilter
-                    ? t("workspace.filteredItemCount", {
-                        count: filteredNodes.length,
-                        total: workspace.nodes.length,
-                      })
-                    : t("workspace.itemCount", { count: workspace.nodes.length })
-                  : activeView === "canvas" && hasActiveNodeFilter
-                  ? t("workspace.filteredItemCount", {
-                      count: canvasFilteredNodeIds.size,
-                      total: canvasNodes.length,
-                    })
-                  : activeView === "canvas"
-                    ? t("workspace.itemCount", { count: canvasNodes.length })
-                    : hasActiveNodeFilter
-                  ? t("workspace.filteredItemCount", {
-                      count: filteredNodes.length,
-                      total: workspace.nodes.length,
-                    })
-                  : t("workspace.itemCount", { count: filteredNodes.length })}
-              </span>
-              <button
-                className="secondary-button"
-                data-testid="document-import-open"
-                onClick={documentImport.open}
-                type="button"
-              >
-                <Upload size={16} />
-                <span>{t("documentImport.action")}</span>
-              </button>
-              <button
-                className="primary-button header-create-button"
-                onClick={() => createNode()}
-                type="button"
-              >
-                <Plus size={16} />
-                <span>{t("actions.newNode")}</span>
-              </button>
-              <button className="secondary-button" data-testid="templates-open" type="button" onClick={() => {
-                if (editingNodeId !== null) commitNode(editingNodeId);
-                setTemplatePlacement(null);
-                setTemplatesOpen(true);
-              }}>{t("nodeTemplates.title")}</button>
-              {activeView === "canvas" && <>
-                <button className="secondary-button" data-testid="canvas-nav-back" type="button" disabled={!navigationAvailability.back || editingNodeId !== null} onClick={() => navigateCanvasHistory("back")}>{t("canvasNavigation.back")}</button>
-                <button className="secondary-button" data-testid="canvas-nav-forward" type="button" disabled={!navigationAvailability.forward || editingNodeId !== null} onClick={() => navigateCanvasHistory("forward")}>{t("canvasNavigation.forward")}</button>
-              </>}
-            </div>
+            </>
           )}
         </header>
 
-        <div className="workspace-content">
+        <div className="workspace-content" data-inspecting={Boolean(inspected)}>
           {pendingExtensionProposal !== null ? (
             <WorkspaceRestorePreview
               changedOnly
@@ -7279,7 +7354,22 @@ function App({
                   <h2>{t("settings.dataSecurityTitle")}</h2>
                   <p>{t("settings.dataSecurityDescription")}</p>
                 </header>
-              <div className="setting-row data-setting-row">
+                <nav className="security-jumps" aria-label={t("settings.tabs.dataSecurity")}>
+                  {([
+                    ["security-protection", t("security.settingsTitle"), ShieldCheck],
+                    ["security-local", t("explorer.localBackup"), ArchiveRestore],
+                    ["security-remote", t("explorer.cloudBackup"), Cloud],
+                  ] as const).map(([id, label, Icon]) => (
+                    <button key={id} type="button" data-testid={"jump-" + id} onClick={() => {
+                      const section = document.getElementById(id);
+                      section?.scrollIntoView({ block: "start" });
+                      section?.focus({ preventScroll: true });
+                    }}>
+                      <Icon size={15} />{label}
+                    </button>
+                  ))}
+                </nav>
+              <div className="setting-row data-setting-row" id="security-protection" tabIndex={-1}>
                 <div className="setting-label">
                   {workspaceSecurityStatus.encrypted ? (
                     <ShieldCheck size={18} />
@@ -7413,7 +7503,7 @@ function App({
                   )}
                 </div>
               </div>
-              <div className="setting-row data-setting-row">
+              <div className="setting-row data-setting-row" id="security-local" tabIndex={-1}>
                 <div className="setting-label">
                   <ArchiveRestore size={18} />
                   <div className="setting-label-copy">
@@ -7567,7 +7657,7 @@ function App({
                   </p>
                 )}
               </div>
-              <div className="setting-row data-setting-row">
+              <div className="setting-row data-setting-row" id="security-remote" tabIndex={-1}>
                 <div className="setting-label">
                   <Cloud size={18} />
                   <div className="setting-label-copy">
@@ -8119,6 +8209,8 @@ function App({
               canRedo={historyAvailability.canRedo}
               canUndo={historyAvailability.canUndo}
               editingNodeId={editingNodeId}
+              editorCommitBlockedNodeId={editorCommitBlockedNodeId}
+              onEditorCommitBlockedChange={setEditorCommitBlockedNodeId}
               historyBlocked={editingNodeId !== null}
               labels={{
                 analyzingNode: t("smartReference.analyzing"),
@@ -8171,6 +8263,13 @@ function App({
                     ? t("canvases.removeNodeTitle")
                     : t("canvases.removeNodesTitle", { count }),
                 empty: t("empty.canvas"),
+                emptyHint: t("workspace.emptyHint"),
+                inspect: t("explorer.details"),
+                selectionCount: (count) => t("explorer.selected", { count }),
+                arrangeSelection: t("explorer.arrange"),
+                moveSelection: t("explorer.move"),
+                addExisting: t("explorer.addExisting"),
+                firstNode: t("workspace.firstNode"),
                 noMatches: t("empty.search"),
                 moveToCanvas: t("canvases.moveToAnother"),
                 pasteNodes: t("canvases.pastePositions"),
@@ -8219,6 +8318,7 @@ function App({
                 ),
                 incomingReferenceFocus: (name) =>
                   t("references.incomingFocus", { name }),
+                allTargets: (count) => t("references.allTargets", { count }),
                 incomingReferences: (count) =>
                   t("references.incomingReferences", { count }),
                 referenceSearchCreate: (name) =>
@@ -8281,7 +8381,15 @@ function App({
               onManagedExtensionAction={invokeManagedNodeExtensionAction}
               onNodeBringToFront={bringNodeToFront}
               onNodeNameChange={updateNodeName}
-              onReferencesChange={updateReferences}
+              directory={directory}
+              onReferenceChange={changeReference}
+              onBrowseRelated={inspectNode}
+              onInspect={inspectNode}
+              onOpenLibrary={() => {
+                if (!navigateView("nodes")) return;
+                clearNodeFilters(false);
+                setLibraryGroup("available");
+              }}
               onRedo={redoWorkspace}
               onRequestCanvasTransfer={openCanvasTransfer}
               onToggleReferenceFilter={activateCanvasReferenceFilter}
@@ -8310,98 +8418,71 @@ function App({
               }
               viewport={activeCanvas.viewport}
             />
-          ) : (
-            <section className="node-list-view" aria-live="polite">
-              {filteredNodes.length === 0 ? (
-                <div className="list-empty">{t("empty.nodes")}</div>
-              ) : (
-                <div className="node-list">
-                  {filteredNodes.map((node) => {
-                    const memberships =
-                      canvasMembershipsByNodeId.get(node.id) ?? [];
-                    const processorId =
-                      workspace.view.contentProcessorByNodeId[node.id] ?? null;
-                    const extensionId = contentProcessorExtensionId(processorId);
-                    const storedExtensionMetadata =
-                      extensionId === null
-                        ? undefined
-                        : workspace.view.extensionMetadata[extensionId];
-                    return (
-                      <div className="node-list-row-shell" key={node.id}>
-                        <button
-                          className="node-list-row"
-                          data-node-list-id={node.id}
-                          data-testid="node-list-row"
-                          onClick={() => editNode(node.id)}
-                          type="button"
-                        >
-                        <div className="node-list-identity">
-                          <strong data-unnamed={isUnnamedNode(node)}>
-                            {node.name ?? t("nodes.unnamed")}
-                          </strong>
-                          <span className="node-list-canvas-summary">
-                            {memberships.length === 0
-                              ? t("search.unplaced")
-                              : memberships
-                                  .map((membership) => membership.canvasName)
-                                  .join(" · ")}
-                          </span>
-                        </div>
-                        <NodeContentHost
-                          content={node.content}
-                          directIncomingNodeIds={[
-                            ...(referencingSourceIdsByTarget.get(node.id) ?? []),
-                          ]}
-                          directOutgoingNodeIds={[
-                            ...(referencedTargetIdsBySource.get(node.id) ?? []),
-                          ]}
-                          emptyContent={t("nodes.noContent")}
-                          enhancementLabels={contentEnhancementLabels}
-                          extensionBaseRevision={extensionWorkspaceRevisionRef.current}
-                          extensionMetadata={
-                            storedExtensionMetadata === undefined
-                              ? null
-                              : {
-                                  node:
-                                    storedExtensionMetadata.byNodeId[node.id] ?? {},
-                                  schemaVersion:
-                                    storedExtensionMetadata.schemaVersion,
-                                  workspace: storedExtensionMetadata.workspace,
-                                }
-                          }
-                          nodeName={node.name}
-                          nodeId={node.id}
-                          processorId={processorId}
-                          variant="list"
-                        />
-                        </button>
-                        <button
-                          aria-label={t("nodes.deletePermanently", {
-                            name: node.name ?? t("nodes.unnamed"),
-                          })}
-                          className="node-list-delete-button"
-                          data-testid="node-delete-permanently"
-                          onClick={() =>
-                            setPendingWorkspaceDeletion({
-                              kind: "nodes",
-                              nodeIds: [node.id],
-                            })
-                          }
-                          title={t("nodes.deletePermanently", {
-                            name: node.name ?? t("nodes.unnamed"),
-                          })}
-                          type="button"
-                        >
-                          <Trash2 aria-hidden="true" size={15} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+          ) : library !== null && (
+            <NodeLibrary
+              group={libraryGroup}
+              canvasName={activeCanvas.name}
+              onPlace={placeExistingNode}
+              onCancelPlacement={() => navigateView("canvas")}
+              counts={library.counts}
+              nodes={visibleNodes}
+              view={workspace.view}
+              directory={directory}
+              locations={canvasMembershipsByNodeId}
+              selectedId={inspected?.id ?? null}
+              focusId={nodeListFocusNodeId}
+              labels={contentEnhancementLabels}
+              revision={extensionWorkspaceRevisionRef.current}
+              filtered={hasActiveNodeFilter}
+              onGroup={(group) => {
+                setLibraryGroup(group);
+                setInspectionPath([]);
+                setNodeListFocusNodeId(null);
+              }}
+              onClear={() => {
+                clearNodeFilters();
+                if (libraryGroup !== "available") setLibraryGroup("all");
+                setInspectionPath([]);
+              }}
+              onInspect={inspectNode}
+              onCreate={() => createNode()}
+              onLocate={openNodeLocation}
+              onDelete={(id) => setPendingWorkspaceDeletion({ kind: "nodes", nodeIds: [id] })}
+            />
           )}
-
+          {inspected && (
+            <NodeInspector
+              key={inspected.id}
+              node={inspected}
+              directory={directory}
+              processor={contentProcessorOptions.find((item) => item.id === inspectedProcessor)?.label ?? inspectedProcessor ?? ""}
+              locations={inspectedLocations}
+              canvasId={activeCanvas.id}
+              canvasName={activeCanvas.name}
+              onClose={closeInspector}
+              onPrevious={inspectionPath.length > 1 ? () => setInspectionPath((path) => path.slice(0, -1)) : undefined}
+              onFollow={(id) => setInspectionPath((path) => [...path.slice(-99), id])}
+              onLocate={(id) => openNodeLocation(inspected.id, id)}
+              onPlace={() => placeExistingNode(inspected.id)}
+              onEdit={() => {
+                const id = preferredCanvasForNode(inspectedLocations, activeCanvas.id);
+                if (id) openNodeLocation(inspected.id, id, true);
+              }}
+              onAnalyze={() => enqueueSmartReferenceNodes([inspected.id])}
+              onFilterTarget={activeView === "canvas" ? (id) => {
+                closeInspector();
+                activateCanvasReferenceFilter(id);
+              } : undefined}
+              onChange={changeReference}
+              onFilter={() => {
+                rememberNavigation();
+                setSearchTerm("");
+                setUnnamedOnly(false);
+                setReferenceFilterNodeIds([inspected.id]);
+                navigateView("nodes");
+              }}
+            />
+          )}
         </div>
       </main>
 
@@ -8777,8 +8858,11 @@ function App({
         </div>
       )}
 
-      {smartReferenceTasks.length > 0 && (
-        <aside className="smart-reference-queue" data-testid="smart-reference-queue">
+      {taskPanelVisible && (
+        <aside className="smart-reference-queue" data-testid="smart-reference-queue"
+          aria-label={t("smartReference.queue.title")} onKeyDown={(event) => {
+            if (event.key === "Escape") { event.stopPropagation(); setTasksOpen(false); }
+          }}>
           <header>
             <div>
               <strong>{t("smartReference.queue.title")}</strong>
@@ -8794,6 +8878,7 @@ function App({
               </span>
             </div>
             <button
+              hidden={smartReferenceTasks.length === 0}
               disabled={smartReferenceTasks.every(
                 (task) => task.status === "queued" || task.status === "running",
               )}
@@ -8808,10 +8893,13 @@ function App({
             >
               {t("smartReference.queue.clearFinished")}
             </button>
+            <button type="button" aria-label={t("explorer.dismissQueue")} title={t("explorer.dismissQueue")}
+              data-testid="queue-collapse" onClick={() => setTasksOpen(false)}><X size={16} /></button>
           </header>
           <div className="smart-reference-queue-list">
+            {smartReferenceTasks.length === 0 && <p>{t("explorer.noTasks")}</p>}
             {smartReferenceTasks.map((task) => {
-              const node = workspace.nodes.find((candidate) => candidate.id === task.nodeId);
+              const node = directory.byId.get(task.nodeId);
               const label =
                 node === undefined
                   ? t("smartReference.queue.missingNode")
@@ -8865,6 +8953,10 @@ function App({
               );
             })}
           </div>
+          <button type="button" className="queue-settings" data-testid="queue-settings"
+            onClick={() => { if (navigateView("settings")) setActiveSettingsTab("smartReference"); }}>
+            <BrainCircuit size={16} />{t("explorer.configure")}
+          </button>
         </aside>
       )}
 
