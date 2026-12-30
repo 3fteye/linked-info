@@ -261,7 +261,8 @@ impl GraphStore for D1GraphStore {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
-        self.node_page(NodePage::Referrers(target_node_id), offset, limit).await
+        self.node_page(NodePage::Referrers(target_node_id), offset, limit)
+            .await
     }
 
     async fn list_nodes_referenced_by(
@@ -270,7 +271,8 @@ impl GraphStore for D1GraphStore {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
-        self.node_page(NodePage::References(source_node_id), offset, limit).await
+        self.node_page(NodePage::References(source_node_id), offset, limit)
+            .await
     }
 
     async fn remove_reference(&self, reference: Reference) -> Result<(), Self::Error> {
