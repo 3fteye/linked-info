@@ -30,6 +30,7 @@ export type SensitiveOperation =
   | "clearRecoveryData"
   | "destroyWorkspace"
   | "exportWorkspace"
+  | "pinChange"
   | "rotateDataKey"
   | "systemUnlockChange";
 
@@ -37,7 +38,17 @@ export type SensitiveAuthentication =
   | { method: "password"; password: string }
   | { method: "system"; message: string };
 
+export type PinStatus = "unsupported" | "disabled" | "enabled" | "blocked" | "unavailable";
+export type PinChange = { action: "set"; pin: string } | { action: "disable" };
+
+export interface WorkspacePin {
+  inspect(): Promise<PinStatus>;
+  unlock(pin: string): Promise<WorkspaceSecurityStatus>;
+  configure(authorization: string, change: PinChange): Promise<PinStatus>;
+}
+
 export interface WorkspaceSecurity {
+  readonly pin?: WorkspacePin;
   readonly available: boolean;
   inspect(): Promise<WorkspaceSecurityStatus>;
   unlock(password: string): Promise<WorkspaceSecurityStatus>;
@@ -80,6 +91,12 @@ const plaintextStatus: WorkspaceSecurityStatus = {
 };
 
 export const tauriWorkspaceSecurity: WorkspaceSecurity = {
+  pin: {
+    inspect: () => invoke<PinStatus>("inspect_workspace_pin"),
+    unlock: (pin) => invoke<WorkspaceSecurityStatus>("unlock_workspace_with_pin", { pin }),
+    configure: (authorization, change) =>
+      invoke<PinStatus>("configure_workspace_pin", { authorization, change }),
+  },
   available: true,
   inspect() {
     return invoke<WorkspaceSecurityStatus>("inspect_workspace_security");

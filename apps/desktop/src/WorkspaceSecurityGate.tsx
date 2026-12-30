@@ -11,6 +11,7 @@ import type {
   WorkspaceSecurity,
   WorkspaceSecurityStatus,
 } from "./workspaceSecurity";
+import { PinUnlock } from "./WorkspacePin";
 import type { WorkspaceLifecycle } from "./workspaceLifecycle";
 
 interface WorkspaceSecurityGateProps {
@@ -21,6 +22,17 @@ interface WorkspaceSecurityGateProps {
   lifecycle?: WorkspaceLifecycle;
   security: WorkspaceSecurity;
 }
+
+const unlockErrorKeys: Record<string, string> = {
+  workspace_destroy_failed: "security.destroyFailedLocked",
+  workspace_lock_save_failed: "security.lockSaveFailed",
+  workspace_data_key_rotation_failed: "security.rotateFailedLocked",
+  workspace_vault_invalid_password: "security.invalidPassword",
+  workspace_vault_password_rate_limited: "security.passwordRateLimited",
+  system_unlock_verification_cancelled: "security.systemUnlockCancelled",
+  system_unlock_verification_not_configured: "security.systemUnlockNotConfigured",
+  system_unlock_verification_unavailable: "security.helloUnavailable",
+};
 
 function errorReason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -237,10 +249,7 @@ export default function WorkspaceSecurityGate({
     };
   }, [security, status?.encrypted, status?.locked]);
 
-  async function performUnlock(
-    request: () => Promise<WorkspaceSecurityStatus>,
-    clearPassword: boolean,
-  ) {
+  async function performUnlock(request: () => Promise<WorkspaceSecurityStatus>) {
     const attemptGeneration = statusProbeGenerationRef.current + 1;
     statusProbeGenerationRef.current = attemptGeneration;
     setBusy(true);
@@ -251,9 +260,7 @@ export default function WorkspaceSecurityGate({
       if (statusProbeGenerationRef.current !== attemptGeneration) {
         return;
       }
-      if (clearPassword) {
-        setPassword("");
-      }
+      setPassword("");
       lockLatchedRef.current = next.locked;
       lockSavePendingRef.current = false;
       setLockSavePending(false);
@@ -271,17 +278,15 @@ export default function WorkspaceSecurityGate({
     if (busy || lockSavePendingRef.current || password.length === 0) {
       return;
     }
-    await performUnlock(() => security.unlock(password), true);
+    await performUnlock(() => security.unlock(password));
   }
 
   async function unlockWithSystem() {
     if (busy || lockSavePendingRef.current) {
       return;
     }
-    await performUnlock(
-      () => security.unlockWithSystem(t("security.systemUnlockPrompt")),
-      false,
-    );
+    setPassword("");
+    await performUnlock(() => security.unlockWithSystem(t("security.systemUnlockPrompt")));
   }
 
   async function restartApplication() {
@@ -387,6 +392,21 @@ export default function WorkspaceSecurityGate({
           {notice}
         </p>
       )}
+      {security.pin && status.encrypted && (
+        <PinUnlock
+          key={childSessionGeneration}
+          pin={security.pin}
+          canFocus={!busy && !password}
+          busy={busy}
+          error={error}
+          onSubmit={(value) => {
+            const pin = security.pin;
+            if (!pin || busy || lockSavePendingRef.current) return;
+            setPassword("");
+            void performUnlock(() => pin.unlock(value));
+          }}
+        />
+      )}
       {status.systemUnlockAvailable && status.systemUnlockEnabled && (
         <div className="security-system-unlock">
           <button
@@ -424,23 +444,11 @@ export default function WorkspaceSecurityGate({
             value={password}
           />
         </div>
-        {error !== null && (
+        {error !== null && !error.startsWith("workspace_pin_") && (
           <p className="security-error" role="alert">
-            {error === "workspace_destroy_failed"
-              ? t("security.destroyFailedLocked")
-              : error === "workspace_lock_save_failed"
-                ? t("security.lockSaveFailed")
-              : error === "workspace_data_key_rotation_failed"
-                ? t("security.rotateFailedLocked")
-              : error === "workspace_vault_invalid_password"
-              ? t("security.invalidPassword")
-              : error === "workspace_vault_password_rate_limited"
-                ? t("security.passwordRateLimited")
-              : error === "system_unlock_verification_cancelled"
-                ? t("security.systemUnlockCancelled")
-                : error === "system_unlock_verification_not_configured"
-                  ? t("security.systemUnlockNotConfigured")
-                  : t("security.unlockFailed", { reason: error })}
+            {Object.prototype.hasOwnProperty.call(unlockErrorKeys, error)
+              ? t(unlockErrorKeys[error])
+              : t("security.unlockFailed", { reason: error })}
           </p>
         )}
         <button

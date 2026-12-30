@@ -514,6 +514,10 @@ html .security-gate, html .storage-problem-shell {
   overflow: auto;
   align-content: safe center;
 }
+.security-gate .pin-unlock input { font-variant-numeric: tabular-nums; letter-spacing: .3em; }
+.security-gate .pin-unlock input::placeholder { letter-spacing: normal; }
+.security-gate .pin-unlock + .security-system-unlock { margin-top: 12px; }
+.security-gate .pin-unlock + .security-system-unlock button { color: var(--accent); background: var(--accent-soft); }
 .security-gate > svg { width: 54px; height: 54px; padding: 13px; color: var(--accent); background: var(--tile); border-radius: 16px; box-shadow: var(--shadow); }
 .security-gate .security-password-input { border-radius: 9px; min-height: 42px; }
 .security-gate .primary-button { min-height: 42px; }

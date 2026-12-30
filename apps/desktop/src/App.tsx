@@ -45,6 +45,7 @@ import {
 import { useTranslation } from "react-i18next";
 import WorkspaceSidebar, { type WorkspaceView as ViewId } from "./WorkspaceSidebar";
 import { useWorkspaceDirectory, type ReferenceChange } from "./workspaceDirectory";
+import { PinSettings } from "./WorkspacePin";
 import NodeLibrary, { type LibraryGroup } from "./NodeLibrary";
 import NodeInspector from "./NodeInspector";
 import GraphCanvas from "./GraphCanvas";
@@ -7503,6 +7504,15 @@ function App({
                   )}
                 </div>
               </div>
+              {workspaceSecurityStatus.encrypted && workspaceSecurity.pin && (
+                <PinSettings
+                  security={workspaceSecurity}
+                  pin={workspaceSecurity.pin}
+                  busy={securityBusy}
+                  setBusy={setSecurityBusy}
+                  notify={showAppNotice}
+                />
+              )}
               <div className="setting-row data-setting-row" id="security-local" tabIndex={-1}>
                 <div className="setting-label">
                   <ArchiveRestore size={18} />
