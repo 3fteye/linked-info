@@ -1,5 +1,7 @@
 param([string]$TestBinary)
 
+. (Join-Path $PSScriptRoot 'resolve-windows-test-binary.ps1')
+
 function Invoke-WindowsTestLoaderDiagnostics {
     param(
         [string]$BinaryPath,
@@ -17,14 +19,7 @@ function Invoke-WindowsTestLoaderDiagnostics {
         throw 'windows_test_loader_ci_required'
     }
 
-    $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-    $testDirectory = [IO.Path]::GetFullPath((Join-Path $repoRoot 'target/debug/deps'))
-    $resolvedTestBinary = Get-Item -LiteralPath $BinaryPath
-    if ($resolvedTestBinary.PSIsContainer -or $resolvedTestBinary.DirectoryName -ne $testDirectory -or
-        $resolvedTestBinary.Name -notmatch '^linked_info_(?:desktop|capture)_lib-[0-9a-f]+\.exe$' -or
-        ($resolvedTestBinary.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw 'windows_test_loader_binary_invalid'
-    }
+    $resolvedTestBinary = Resolve-WindowsTestBinary -BinaryPath $BinaryPath -InvalidCode 'windows_test_loader_binary_invalid'
     Write-Output "test-loader-binary=$($resolvedTestBinary.Name)"
 
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'

@@ -4,6 +4,8 @@ param(
     [string[]]$TestArguments
 )
 
+. (Join-Path $PSScriptRoot 'resolve-windows-test-binary.ps1')
+
 function Invoke-WindowsDesktopTestRunner {
     param(
         [string]$BinaryPath,
@@ -19,17 +21,7 @@ function Invoke-WindowsDesktopTestRunner {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
         throw 'windows_desktop_test_ci_required'
     }
-    if ([string]::IsNullOrWhiteSpace($BinaryPath)) {
-        throw 'windows_desktop_test_artifact_invalid'
-    }
-    $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-    $testDirectory = [IO.Path]::GetFullPath((Join-Path $repoRoot 'target/debug/deps'))
-    $resolvedBinary = Get-Item -LiteralPath $BinaryPath
-    if ($resolvedBinary.PSIsContainer -or $resolvedBinary.DirectoryName -ne $testDirectory -or
-        $resolvedBinary.Name -notmatch '^linked_info_(?:desktop|capture)_lib-[0-9a-f]+\.exe$' -or
-        ($resolvedBinary.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw 'windows_desktop_test_artifact_invalid'
-    }
+    $resolvedBinary = Resolve-WindowsTestBinary -BinaryPath $BinaryPath -InvalidCode 'windows_desktop_test_artifact_invalid'
     $manifestTool = Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/*/x64/mt.exe') -File |
         Sort-Object FullName -Descending | Select-Object -First 1
     if ($null -eq $manifestTool) { throw 'windows_desktop_test_manifest_tool_missing' }

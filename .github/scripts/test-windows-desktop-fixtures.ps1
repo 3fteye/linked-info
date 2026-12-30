@@ -29,6 +29,7 @@ function Reset-Fixture {
             PSIsContainer = $false
             Attributes = [IO.FileAttributes]::Normal
         }
+        Junction = $null
         MtPath = 'C:\Synthetic SDK\10.0.99999.0\x64\mt.exe'
         MtQuery = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/*/x64/mt.exe'
         VswherePath = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -57,8 +58,19 @@ function Get-Item {
     [CmdletBinding()]
     param([string]$LiteralPath)
     $script:fixtureState.FileQueries.Add($LiteralPath)
-    Assert-Fixture ($LiteralPath -eq $script:fixtureState.BinaryPath) 'unexpected_file_query'
-    $script:fixtureState.BinaryMetadata
+    if ($LiteralPath -eq $script:fixtureState.BinaryPath) { return $script:fixtureState.BinaryMetadata }
+    Assert-Fixture ($script:fixtureState.BinaryPath.StartsWith("$LiteralPath\")) 'unexpected_file_query'
+    $attributes = [IO.FileAttributes]::Directory
+    if ($LiteralPath -eq $script:fixtureState.Junction) { $attributes = $attributes -bor [IO.FileAttributes]::ReparsePoint }
+    [pscustomobject]@{ PSIsContainer = $true; Attributes = $attributes }
+}
+
+function Set-FixtureArtifact([string]$RelativeDirectory, [string]$Name) {
+    $directory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../target/debug/$RelativeDirectory"))
+    $fixtureState.BinaryPath = Join-Path $directory $Name
+    $fixtureState.BinaryMetadata.FullName = $fixtureState.BinaryPath
+    $fixtureState.BinaryMetadata.DirectoryName = $directory
+    $fixtureState.BinaryMetadata.Name = $Name
 }
 
 function Get-ChildItem {
@@ -176,13 +188,34 @@ Invoke-Fixture 'empty-artifact-is-rejected-before-file-or-tool-access' {
 }
 
 Invoke-Fixture 'independent-capture-test-binary-uses-same-guarded-runner' {
-    $directory = $fixtureState.BinaryMetadata.DirectoryName
-    $fixtureState.BinaryPath = Join-Path $directory 'linked_info_capture_lib-1234abcd.exe'
-    $fixtureState.BinaryMetadata.FullName = $fixtureState.BinaryPath
-    $fixtureState.BinaryMetadata.Name = 'linked_info_capture_lib-1234abcd.exe'
+    Set-FixtureArtifact 'deps' 'linked_info_capture_lib-1234abcd.exe'
     Invoke-WindowsDesktopTestRunner -BinaryPath $fixtureState.BinaryPath -InvokeTool $invokeFixtureTool | Out-Null
     Assert-Fixture ($fixtureState.Calls.Count -eq 3) 'capture_test_not_executed'
     Assert-Fixture ($fixtureState.Calls[2].Command -eq $fixtureState.BinaryPath) 'capture_wrong_binary'
+}
+
+foreach ($app in @('desktop', 'capture')) {
+    Invoke-Fixture "cargo-build-directory-$app-is-bound-to-package-and-hash" {
+        Set-FixtureArtifact "build/linked-info-$app/548d903aea3a0528/out" "linked_info_${app}_lib-548d903aea3a0528.exe"
+        Invoke-WindowsDesktopTestRunner -BinaryPath $fixtureState.BinaryPath -InvokeTool $invokeFixtureTool | Out-Null
+        Assert-Fixture ($fixtureState.Calls[2].Command -eq $fixtureState.BinaryPath) 'build_wrong_binary'
+        Invoke-WindowsTestLoaderDiagnostics -BinaryPath $fixtureState.BinaryPath -InvokeTool $invokeFixtureTool | Out-Null
+        Assert-Fixture ($fixtureState.Calls[4].Arguments[1] -eq $fixtureState.BinaryPath) 'build_wrong_diagnostic_binary'
+    }
+}
+
+foreach ($invalid in @('package', 'hash', 'junction')) {
+    Invoke-Fixture "cargo-build-directory-rejects-$invalid" {
+        $package = if ($invalid -eq 'package') { 'desktop' } else { 'capture' }
+        $hash = if ($invalid -eq 'hash') { 'abcdef01' } else { '1234abcd' }
+        Set-FixtureArtifact "build/linked-info-$package/$hash/out" 'linked_info_capture_lib-1234abcd.exe'
+        if ($invalid -eq 'junction') {
+            $fixtureState.Junction = [IO.Path]::GetDirectoryName($fixtureState.BinaryMetadata.DirectoryName)
+        }
+        Assert-FixtureThrows { Invoke-WindowsDesktopTestRunner -BinaryPath $fixtureState.BinaryPath -InvokeTool $invokeFixtureTool } 'windows_desktop_test_artifact_invalid'
+        Assert-FixtureThrows { Invoke-WindowsTestLoaderDiagnostics -BinaryPath $fixtureState.BinaryPath -InvokeTool $invokeFixtureTool } 'windows_test_loader_binary_invalid'
+        Assert-Fixture ($fixtureState.Calls.Count -eq 0) 'invalid_build_artifact_used'
+    }
 }
 
 foreach ($invalid in @('directory', 'filename', 'folder', 'reparse')) {
