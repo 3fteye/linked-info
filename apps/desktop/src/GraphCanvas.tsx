@@ -107,6 +107,7 @@ import {
   nodeDisplayLabel,
 } from "./nodePreview";
 import { CodePreviewSensitivityCache } from "./codePreviewSensitivity";
+import type { CopySecret, PrepareNextCopy, TotpCopy } from "./secretClipboard";
 import { TotpSecondClockProvider } from "./totpContent";
 import type { CanvasOperationItem } from "./canvasOperations";
 import type { CanvasPlacementClipboardMode } from "./canvasTransfer";
@@ -213,7 +214,7 @@ interface InformationNodeData extends Record<string, unknown> {
   onEditorCommitBlockedChange: (nodeId: string, blocked: boolean) => void;
   onRemoveReference: (sourceNodeId: string, targetNodeId: string) => void;
   onCopyCodeSource: ((containsSensitive: boolean) => Promise<void>) | null;
-  onCopyDerivedSecret: ((value: string) => Promise<void>) | null;
+  onCopyDerivedSecret: CopySecret | null;
   copyTitleLabel: string;
   inspectLabel: string;
   onInspect: (nodeId: string) => void;
@@ -402,7 +403,8 @@ interface GraphCanvasProps {
     name: string,
     position: { x: number; y: number },
   ) => string | null;
-  onCopySecret: ((text: string) => Promise<void>) | null;
+  onCopySecret: CopySecret | null;
+  onPrepareNextTotpCopy?: PrepareNextCopy;
   onCaptureNodes: (
     nodeIds: string[],
     mode: CanvasPlacementClipboardMode,
@@ -1412,6 +1414,7 @@ export default function GraphCanvas({
   onBrowseNodeCanvases,
   onCreateNode,
   onCreateReferencedNode,
+  onPrepareNextTotpCopy,
   onCopySecret,
   onCaptureNodes,
   onClearNodeFilters,
@@ -2009,27 +2012,36 @@ export default function GraphCanvas({
     };
   }, []);
 
-  const copyTextAsSecret = useCallback(async (text: string) => {
+  const copyTextAsSecret = useCallback(async (text: string, totp?: TotpCopy) => {
     if (text.length === 0 || onCopySecret === null) {
       return;
     }
     if (secretClipboardNoticeTimerRef.current !== null) {
       window.clearTimeout(secretClipboardNoticeTimerRef.current);
     }
+    let noticeMs = 6_000;
     try {
-      await onCopySecret(text);
+      await onCopySecret(text, totp);
+      if (totp) {
+        const expiresAt = (totp.counter + 1) * totp.period * 1_000;
+        noticeMs = Math.min(noticeMs, expiresAt - Date.now());
+      }
       setSecretClipboardNotice({
         error: false,
-        message: labels.copySecretSuccess,
+        message: totp ? labels.enhancementLabels.totp.copiedNotice : labels.copySecretSuccess,
       });
-    } catch {
+    } catch (error) {
+      if (totp) {
+        setSecretClipboardNotice(null);
+        throw error;
+      }
       setSecretClipboardNotice({ error: true, message: labels.copySecretFailed });
     }
     secretClipboardNoticeTimerRef.current = window.setTimeout(() => {
       setSecretClipboardNotice(null);
       secretClipboardNoticeTimerRef.current = null;
-    }, 6_000);
-  }, [labels.copySecretFailed, labels.copySecretSuccess, onCopySecret]);
+    }, noticeMs);
+  }, [labels.copySecretFailed, labels.copySecretSuccess, labels.enhancementLabels.totp.copiedNotice, onCopySecret]);
 
   const copyText = useCallback(async (text: string, kind: "code" | "title" = "code") => {
     if (text.length === 0) {
@@ -3625,7 +3637,7 @@ export default function GraphCanvas({
       onPointerUpCapture={handleCanvasPointerUpCapture}
       ref={containerRef}
     >
-      <TotpSecondClockProvider>
+      <TotpSecondClockProvider prepareNextCopy={onPrepareNextTotpCopy}>
         <ReactFlow<InformationFlowNode, Edge>
         ariaLabelConfig={controlLabels}
         colorMode={appearanceTheme === "starry-dark" ? "dark" : "light"}

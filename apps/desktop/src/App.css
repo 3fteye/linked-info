@@ -1311,76 +1311,166 @@ h1 {
   white-space: normal;
 }
 
-.totp-content-line {
-  display: inline-flex;
-  contain: layout paint;
-  align-items: center;
-  min-width: 0;
-  margin: 3px;
-  gap: 6px;
-  border: 1px solid #d5dfd8;
-  border-radius: 5px;
-  padding: 6px 7px;
-  color: #344039;
-  background: #f5f8f6;
-  white-space: normal;
+/* Keep every time-dependent value within a fixed track. A rollover must
+   never resize the React Flow node or move its connection handles. */
+.content-marker-presentation:has(> .totp-content-line) {
+  width: min(220px, calc(100% - 6px));
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
 }
 
+.totp-content-line {
+  --totp-ink: #125b45;
+  --totp-emphasis: var(--accent);
+  --totp-track: #d9e8e1;
+  --totp-urgent: #a6420a;
+  display: inline-grid;
+  box-sizing: border-box;
+  width: 220px;
+  max-width: calc(100% - 6px);
+  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-rows: 16px 28px;
+  column-gap: 6px;
+  contain: layout paint;
+  container: totp / inline-size;
+  vertical-align: middle;
+  margin: 3px;
+  border: 1px solid #cfdfd7;
+  border-radius: 10px;
+  padding: 9px 10px;
+  background: #f5faf7;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.content-marker-presentation > .totp-content-line { max-width: 100%; }
+.totp-content-line[data-urgent="true"] { --totp-emphasis: var(--totp-urgent); }
+.totp-content-line[data-waiting="true"] { --totp-emphasis: var(--accent); }
+
 .totp-content-label {
-  flex: 0 0 auto;
-  color: #557063;
-  font-size: 9px;
-  font-weight: 750;
-  letter-spacing: 0.05em;
+  grid-area: 1 / 1;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.totp-content-line .totp-content-label,
+.totp-content-timer {
+  color: var(--totp-emphasis);
 }
 
 .totp-content-code {
-  min-width: 7ch;
-  color: #174f35;
-  font-family: Consolas, "SFMono-Regular", monospace;
-  font-size: 15px;
-  font-weight: 750;
+  grid-area: 2 / 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: .42em;
+  color: var(--totp-ink);
+  font: 700 21px/1 Consolas, "SFMono-Regular", monospace;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
+  letter-spacing: .04em;
+  user-select: none;
 }
 
-.totp-content-remaining {
-  width: 38px;
-  flex: 0 0 auto;
-  color: #6c756f;
-  font-size: 9px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+.totp-content-code[aria-busy="true"] > span { visibility: hidden; }
+.totp-content-code[aria-busy="true"]::after {
+  content: "••• •••";
+  position: absolute;
+  opacity: .45;
+}
+.totp-content-line:is([data-feedback="failed"], [data-feedback="changed"]) .totp-content-label {
+  color: var(--totp-urgent);
 }
 
-.totp-content-copy {
-  flex: 0 0 auto;
-  margin-left: auto;
-  border: 1px solid #b7c9bd;
-  border-radius: 4px;
-  padding: 3px 5px;
-  color: #245d40;
-  background: #ffffff;
-  font-size: 9px;
+.totp-content-timer {
+  grid-area: 1 / 2 / span 2;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+
+.totp-content-timer svg,
+.totp-content-remaining { grid-area: 1 / 1; }
+
+.totp-content-timer svg {
+  width: 44px;
+  height: 44px;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.totp-content-timer circle:first-child { stroke: var(--totp-track); }
+.totp-content-remaining { font-size: 10px; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+.totp-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  margin-top: 8px;
+  gap: 5px;
+}
+
+.totp-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 29px;
+  padding: 0 3px;
+  gap: 4px;
+  border: 1px solid var(--stroke);
+  border-radius: 6px;
+  background: var(--tile);
+  color: var(--body-ink);
+  line-height: 1.15;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.totp-content-copy:hover {
-  border-color: #6f9c81;
-  background: #eaf3ed;
+.totp-content-line[data-urgent="false"] .totp-content-copy,
+.totp-content-line[data-urgent="true"] .totp-copy-next,
+.totp-actions .totp-content-copy[data-copied="true"] {
+  background: var(--solid);
+  border-color: transparent;
+  color: var(--on-solid);
 }
 
-.totp-content-copy:disabled {
-  border-color: #d5dfd8;
-  color: #8b958f;
-  background: #f5f8f6;
-  cursor: wait;
+.totp-actions .totp-copy-next[aria-pressed="true"] {
+  border-color: var(--stroke);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.totp-actions button:not(:disabled):hover { box-shadow: inset 0 0 0 1px currentColor; }
+.totp-actions button:disabled { cursor: wait; opacity: .6; }
+
+@container totp (max-width: 184px) {
+  .totp-actions button { font-size: 10px; }
+  .totp-actions svg { display: none; }
+  .totp-content-code { font-size: 18px; gap: .25em; }
+}
+
+@container totp (max-width: 157px) {
+  .totp-actions { grid-auto-flow: row; }
+  .totp-content-code { font-size: 16px; }
+  .totp-content-label { font-size: 10px; }
 }
 
 .totp-content-error {
-  min-width: 0;
-  color: #a23f38;
-  font-size: 10px;
+  grid-area: 2 / 1 / 3 / -1;
+  align-self: center;
+  color: var(--totp-urgent);
+  font-size: 11px;
+  white-space: normal;
 }
 
 .secret-content {
@@ -5231,45 +5321,31 @@ h1 {
 }
 
 :root[data-theme="starry-dark"] :where(
-  .totp-content-label,
   .secret-content-label,
   .content-marker-note
 ) {
   color: #9fb2d0;
 }
 
-:root[data-theme="starry-dark"] :where(
-  .totp-content-code,
-  .secret-content-value
-) {
+:root[data-theme="starry-dark"] :where(.secret-content-value) {
   color: #d7e2ff;
 }
 
-:root[data-theme="starry-dark"] .totp-content-remaining {
-  color: #91a0b6;
+:root[data-theme="starry-dark"] .totp-content-line {
+  --totp-ink: #e7edff;
+  --totp-track: #314360;
+  --totp-urgent: #ffc184;
 }
 
-:root[data-theme="starry-dark"] :where(
-  .totp-content-copy,
-  .secret-content-action
-) {
+:root[data-theme="starry-dark"] :where(.secret-content-action) {
   border-color: #50617d;
   color: #cbd8eb;
   background: #18243b;
 }
 
-:root[data-theme="starry-dark"] :where(
-  .totp-content-copy,
-  .secret-content-action
-):hover {
+:root[data-theme="starry-dark"] :where(.secret-content-action):hover {
   border-color: #7896e4;
   background: #223251;
-}
-
-:root[data-theme="starry-dark"] .totp-content-copy:disabled {
-  border-color: #34445f;
-  color: #74839a;
-  background: #0d1526;
 }
 
 :root[data-theme="starry-dark"] :where(

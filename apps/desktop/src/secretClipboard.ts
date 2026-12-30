@@ -5,17 +5,30 @@ export interface SecretClipboardStatus {
   clearAfterMs: number;
 }
 
+export interface TotpCopy {
+  period: number;
+  counter: number;
+  ticket?: string;
+}
+
+export type CopySecret = (value: string, totp?: TotpCopy) => void | Promise<void>;
+export type PrepareNextCopy = (period: number, counter: number) => Promise<string>;
+
 export interface SecretClipboard {
   inspect(): Promise<SecretClipboardStatus>;
-  copy(text: string): Promise<SecretClipboardStatus>;
+  prepareNextTotpCopy?: PrepareNextCopy;
+  copy(text: string, totp?: TotpCopy): Promise<SecretClipboardStatus>;
 }
 
 export const tauriSecretClipboard: SecretClipboard = {
   inspect() {
     return invoke<SecretClipboardStatus>("inspect_secret_clipboard");
   },
-  copy(text) {
-    return invoke<SecretClipboardStatus>("copy_secret_to_clipboard", { text });
+  prepareNextTotpCopy(period, counter) {
+    return invoke<string>("prepare_next_totp_copy", { period, counter });
+  },
+  copy(text, totp) {
+    return invoke<SecretClipboardStatus>("copy_secret_to_clipboard", { text, totp: totp ?? null });
   },
 };
 
