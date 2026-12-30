@@ -1,3 +1,4 @@
+import type { CopySecret } from "./secretClipboard";
 import type { ReactNode } from "react";
 import {
   contentMarkerRegistry,
@@ -15,7 +16,7 @@ export interface ContentMarkerPresentationLabels {
 
 export interface ContentMarkerPresentationContext {
   labels: ContentMarkerPresentationLabels;
-  onCopySecret?: (value: string) => void;
+  onCopySecret?: CopySecret;
 }
 
 export interface ContentMarkerPresentation {

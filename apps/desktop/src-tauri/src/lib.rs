@@ -169,6 +169,7 @@ pub fn run() {
                 offsite_backup::update_s3_backup_target,
                 offsite_backup::verify_offsite_backup,
                 secret_clipboard::copy_secret_to_clipboard,
+                secret_clipboard::prepare_next_totp_copy,
                 secret_clipboard::inspect_secret_clipboard,
                 smart_reference_cache::clear_smart_reference_result_cache,
                 smart_reference_cache::inspect_smart_reference_result_cache,

@@ -1,3 +1,4 @@
+import type { CopySecret } from "./secretClipboard";
 import {
   Fragment,
   lazy,
@@ -216,7 +217,7 @@ interface NodeContentHostProps {
   hideWhenEmpty?: boolean;
   codeSourceContainsSensitive?: boolean;
   onCopyCodeSource?: (containsSensitive: boolean) => void;
-  onCopySecret?: (value: string) => void;
+  onCopySecret?: CopySecret;
   onExtensionMetadataChange?: (
     extensionId: string,
     schemaVersion: number,
@@ -304,7 +305,7 @@ interface ManagedExtensionContentProps {
   nodeId: string;
   nodeName: string | null;
   onCopyCodeSource?: (containsSensitive: boolean) => void;
-  onCopySecret?: (value: string) => void;
+  onCopySecret?: CopySecret;
   onExtensionMetadataChange?: (
     extensionId: string,
     schemaVersion: number,

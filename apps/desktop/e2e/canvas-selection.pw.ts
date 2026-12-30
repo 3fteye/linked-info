@@ -399,6 +399,8 @@ test("creating and editing a node survives a browser reload", async ({ page }) =
   await expect(markdown.locator("h1")).toHaveText("Persisted synthetic heading");
   await expect(markdown.locator("strong")).toHaveText("Formatted content");
   await expect(markdown.locator(".totp-content-code")).toHaveText(/^\d{6}$/);
+  await expect(markdown.locator(".totp-content-code > span")).toHaveText([/^\d{3}$/, /^\d{3}$/]);
+  await expect(markdown.locator(".totp-actions")).toHaveCount(0);
   await expect(markdown).toContainText("retained note");
   await expect(markdown).not.toContainText(syntheticTotp);
   const secret = markdown.locator(".secret-content");

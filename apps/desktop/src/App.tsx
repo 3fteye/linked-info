@@ -1683,6 +1683,18 @@ function App({
         reveal: t("secret.reveal"),
       },
       totp: {
+        label: t("totp.label"),
+        copyNext: t("totp.copyNext"),
+        cancel: t("totp.cancel"),
+        waiting: t("totp.waiting"),
+        expiring: t("totp.expiring"),
+        copied: t("totp.copied"),
+        copying: t("totp.copying"),
+        copyFailed: t("totp.copyFailed"),
+        cancelled: t("totp.cancelled"),
+        changed: t("totp.changed"),
+        copiedNotice: t("totp.copiedNotice"),
+        waitHint: t("totp.waitHint"),
         copy: t("totp.copy"),
         copyAgain: t("totp.copyAgain"),
         failed: t("totp.failed"),
@@ -8371,11 +8383,14 @@ function App({
               onCreateReferencedNode={createReferencedNode}
               onCopySecret={
                 secretClipboardStatus?.available === true
-                  ? async (text) => {
-                      setSecretClipboardStatus(await secretClipboard.copy(text));
+                  ? async (text, totp) => {
+                      await secretClipboard.copy(text, totp);
                     }
                   : null
               }
+              onPrepareNextTotpCopy={secretClipboardStatus?.available
+                ? secretClipboard.prepareNextTotpCopy
+                : undefined}
               onCaptureNodes={captureCanvasPlacementClipboard}
               nodeFiltersActive={hasActiveNodeFilter}
               onClearNodeFilters={clearNodeFilters}

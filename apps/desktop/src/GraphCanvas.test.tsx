@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { resources } from "./locales";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,12 +91,7 @@ function cardProps(overrides: Record<string, unknown> = {}): NodeProps<any> {
           reveal: "Reveal",
         },
         totp: {
-          copy: "Copy code",
-          copyAgain: "Copy again",
-          failed: "Unable to generate code",
-          generating: "Generating",
-          invalid: "Invalid TOTP secret",
-          masked: "Secret hidden",
+          ...resources["en-US"].translation.totp,
           remaining: (seconds: number) => `${seconds}s`,
         },
       },

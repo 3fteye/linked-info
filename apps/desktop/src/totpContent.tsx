@@ -3,11 +3,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { Check, Copy, Timer, X } from "lucide-react";
+import type { CopySecret, PrepareNextCopy } from "./secretClipboard";
 import {
   generateTotp,
   totpCounter,
@@ -17,6 +20,18 @@ import {
 } from "./totp";
 
 export interface TotpContentLabels {
+  label: string;
+  copyNext: string;
+  cancel: string;
+  waiting: string;
+  expiring: string;
+  copied: string;
+  copying: string;
+  copyFailed: string;
+  cancelled: string;
+  changed: string;
+  copiedNotice: string;
+  waitHint: string;
   copy: string;
   copyAgain: string;
   failed: string;
@@ -29,11 +44,12 @@ export interface TotpContentLabels {
 interface TotpContentLineProps {
   directive: TotpDirective;
   labels: TotpContentLabels;
-  onCopySecret?: (value: string) => void;
+  onCopySecret?: CopySecret;
 }
 
 interface SecondClock {
   timestampMs: number;
+  prepareNextCopy?: PrepareNextCopy;
   refresh: () => void;
 }
 
@@ -66,8 +82,12 @@ function useAlignedSecondClock(enabled: boolean): SecondClock {
   return useMemo(() => ({ timestampMs, refresh }), [timestampMs, refresh]);
 }
 
-export function TotpSecondClockProvider({ children }: { children: ReactNode }) {
-  const clock = useAlignedSecondClock(true);
+export function TotpSecondClockProvider({ children, prepareNextCopy }: {
+  children: ReactNode;
+  prepareNextCopy?: PrepareNextCopy;
+}) {
+  const time = useAlignedSecondClock(true);
+  const clock = useMemo(() => ({ ...time, prepareNextCopy }), [time, prepareNextCopy]);
   return (
     <TotpSecondClockContext.Provider value={clock}>
       {children}
@@ -95,6 +115,144 @@ function sameConfiguration(
   return left.secret.every((value, index) => value === right.secret[index]);
 }
 
+type CopyState =
+  | { kind: "idle" | "again" | "copying" }
+  | { kind: "failed" | "changed" | "cancelled"; until: number }
+  | { kind: "copied"; counter: number; until: number }
+  | { kind: "waiting"; target: number; id: number; ticket?: string };
+
+const freshWindowMs = 2_000;
+
+function useCodeCopy(
+  configuration: TotpConfiguration | null,
+  counter: number | null,
+  currentCode: string | null,
+  clock: SecondClock,
+  onCopySecret: CopySecret | undefined,
+  generationFailed: boolean,
+) {
+  const [state, setState] = useState<CopyState>({ kind: "idle" });
+  const version = useRef(0);
+  const nextButton = useRef<HTMLButtonElement>(null);
+  const { refresh, prepareNextCopy, timestampMs } = clock;
+  const enabled = onCopySecret !== undefined;
+  const waiting = state.kind === "waiting";
+
+  useLayoutEffect(() => {
+    setState((current) => current.kind === "idle" ? current : { kind: "idle" });
+    return () => { version.current += 1; };
+  }, [configuration, enabled, prepareNextCopy]);
+
+  const stop = useCallback((kind: "cancelled" | "again" | "failed" | "changed") => {
+    version.current += 1;
+    setState(kind === "again" ? { kind } : { kind, until: Date.now() + 3_000 });
+    if (kind === "again") refresh();
+  }, [refresh]);
+
+  // Only the pending row subscribes. The canvas clock drives the countdown
+  // and rollover, so no row queues a timer of its own.
+  useLayoutEffect(() => {
+    if (!waiting) return;
+    const cancel = () => stop("cancelled");
+    const cancelOutside = (event: Event) => {
+      if (!nextButton.current?.contains(event.target as Node)) cancel();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel();
+    };
+    window.addEventListener("blur", cancel);
+    window.addEventListener("pagehide", cancel);
+    document.addEventListener("visibilitychange", cancel);
+    document.addEventListener("copy", cancel, true);
+    document.addEventListener("cut", cancel, true);
+    document.addEventListener("pointerdown", cancelOutside, true);
+    document.addEventListener("click", cancelOutside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("pagehide", cancel);
+      document.removeEventListener("visibilitychange", cancel);
+      document.removeEventListener("copy", cancel, true);
+      document.removeEventListener("cut", cancel, true);
+      document.removeEventListener("pointerdown", cancelOutside, true);
+      document.removeEventListener("click", cancelOutside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [waiting, stop]);
+
+  const copyNow = useCallback(async (ticket?: string) => {
+    if (!configuration || !onCopySecret || counter === null || currentCode === null) return;
+    const { period } = configuration;
+    if (counter !== totpCounter(period, Date.now())) {
+      stop("again");
+      return;
+    }
+    const id = ++version.current;
+    setState({ kind: "copying" });
+    try {
+      await onCopySecret(currentCode, { counter, period, ticket });
+      if (id !== version.current) return;
+      const now = Date.now();
+      if (counter !== totpCounter(period, now)) {
+        stop("again");
+        return;
+      }
+      setState({ kind: "copied", counter, until: now + 2_000 });
+    } catch (error) {
+      if (id !== version.current) return;
+      if (error === "totp_code_changed") {
+        stop("again");
+      } else {
+        stop(error === "totp_copy_superseded" ? "changed" : "failed");
+      }
+    }
+  }, [configuration, counter, currentCode, onCopySecret, stop]);
+
+  async function toggleWait() {
+    if (waiting) {
+      stop("cancelled");
+      return;
+    }
+    if (!configuration || !prepareNextCopy || counter === null || !currentCode) return;
+    if (counter !== totpCounter(configuration.period, Date.now())) {
+      stop("again");
+      return;
+    }
+    const target = counter + 1;
+    const id = ++version.current;
+    setState({ kind: "waiting", id, target });
+    try {
+      const ticket = await prepareNextCopy(configuration.period, target);
+      if (id === version.current) setState({ kind: "waiting", id, target, ticket });
+    } catch (error) {
+      if (id !== version.current) return;
+      if (error === "totp_code_changed") {
+        stop("again");
+      } else {
+        stop("failed");
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (state.kind !== "waiting" || state.id !== version.current || !configuration) return;
+    const now = Date.now();
+    const boundary = state.target * configuration.period * 1_000;
+    if (
+      generationFailed || document.hidden ||
+      now < boundary - configuration.period * 1_000 || now >= boundary + freshWindowMs
+    ) {
+      stop("cancelled");
+    } else if (now >= boundary && counter === state.target && currentCode && state.ticket) {
+      void copyNow(state.ticket);
+    }
+  }, [state, configuration, counter, currentCode, generationFailed, timestampMs, copyNow, stop]);
+
+  const copied = state.kind === "copied" && counter === state.counter && timestampMs < state.until;
+  const feedback = "until" in state && timestampMs >= state.until ? "idle" : state.kind;
+  return { state: feedback, copied, waiting, nextButton, toggleWait, copyNow };
+}
+
 export function TotpContentLine({
   directive,
   labels,
@@ -102,8 +260,7 @@ export function TotpContentLine({
 }: TotpContentLineProps) {
   const sharedClock = useContext(TotpSecondClockContext);
   const localClock = useAlignedSecondClock(sharedClock === null);
-  const { timestampMs, refresh } = sharedClock ?? localClock;
-  const [copyAgain, setCopyAgain] = useState(false);
+  const clock = sharedClock ?? localClock;
   const [generated, setGenerated] = useState<{
     code: string;
     configuration: TotpConfiguration;
@@ -120,15 +277,11 @@ export function TotpContentLine({
   const counter =
     configuration === null
       ? null
-      : totpCounter(configuration.period, timestampMs);
+      : totpCounter(configuration.period, clock.timestampMs);
   const code =
     generated?.configuration === configuration ? generated.code : null;
   const codeIsCurrent = code !== null && generated?.counter === counter;
   const generationFailed = failedConfiguration === configuration;
-
-  useEffect(() => {
-    setCopyAgain(false);
-  }, [configuration]);
 
   useEffect(() => {
     if (configuration === null || counter === null) {
@@ -155,64 +308,71 @@ export function TotpContentLine({
     };
   }, [configuration, counter]);
 
-  const remainingSeconds = useMemo(
-    () =>
-      configuration === null
-        ? null
-        : totpRemainingSeconds(configuration.period, timestampMs),
-    [configuration, timestampMs],
+  const remaining = configuration ? totpRemainingSeconds(configuration.period, clock.timestampMs) : 0;
+  const { state, waiting, copied, nextButton, toggleWait, copyNow } = useCodeCopy(
+    configuration, counter, codeIsCurrent ? code : null, clock, onCopySecret, generationFailed,
   );
 
   if (configuration === null || generationFailed) {
     return (
-      <span
-        className="totp-content-line"
-        data-status={configuration === null ? "invalid" : "failed"}
-        role="alert"
-      >
-        <span className="totp-content-label">TOTP</span>
-        <span className="totp-content-error">
-          {configuration === null ? labels.invalid : labels.failed}
-        </span>
+      <span className="totp-content-line" data-status={configuration ? "failed" : "invalid"} role="alert">
+        <span className="totp-content-label">{labels.label}</span>
+        <span className="totp-content-error">{configuration ? labels.failed : labels.invalid}</span>
       </span>
     );
   }
+
+  const urgent = remaining <= 5;
+  const copying = state === "copying";
+  const status = waiting ? labels.waiting
+    : state === "failed" ? labels.copyFailed
+    : state === "changed" ? labels.changed
+    : state === "cancelled" ? labels.cancelled
+    : !codeIsCurrent ? labels.generating
+    : urgent ? labels.expiring : labels.label;
+  const split = configuration.digits / 2;
 
   return (
     <span
       className="totp-content-line"
       data-status={code === null ? "loading" : codeIsCurrent ? "ready" : "refreshing"}
+      data-urgent={urgent}
+      data-waiting={waiting}
+      data-feedback={state}
     >
-      <span className="totp-content-label">TOTP</span>
-      <output aria-label="TOTP" className="totp-content-code">
-        {code ?? labels.generating}
+      <span className="totp-content-label" role="status" title={status}>{status}</span>
+      <output aria-label={labels.label} aria-live="off" aria-busy={!codeIsCurrent}
+        aria-hidden={!codeIsCurrent} className="totp-content-code">
+        {code && <><span>{code.slice(0, split)}</span><span>{code.slice(split)}</span></>}
       </output>
-      {remainingSeconds !== null && (
-        <span className="totp-content-remaining">
-          {labels.remaining(remainingSeconds)}
-        </span>
-      )}
-      {onCopySecret !== undefined && (
-        <button
-          className="nodrag nowheel totp-content-copy"
-          disabled={!codeIsCurrent}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (code === null || !codeIsCurrent) return;
-            // A suspended WebView can receive a click before its next timer.
-            if (counter !== totpCounter(configuration.period, Date.now())) {
-              setCopyAgain(true);
-              refresh();
-              return;
-            }
-            setCopyAgain(false);
-            onCopySecret(code);
-          }}
+      <span className="totp-content-timer">
+        <svg viewBox="0 0 44 44" aria-hidden="true">
+          <circle cx="22" cy="22" r="19" />
+          <circle cx="22" cy="22" r="19" pathLength="1" strokeDasharray="1"
+            strokeDashoffset={1 - remaining / configuration.period} />
+        </svg>
+        <span className="totp-content-remaining">{labels.remaining(remaining)}</span>
+      </span>
+      {onCopySecret && (
+        <span className="nodrag nowheel totp-actions"
           onPointerDown={(event) => event.stopPropagation()}
-          type="button"
-        >
-          {copyAgain ? labels.copyAgain : labels.copy}
-        </button>
+          onDoubleClick={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}>
+          <button type="button" className="totp-content-copy" disabled={!codeIsCurrent || copying}
+            data-copied={copied} onClick={() => void copyNow()}>
+            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            {copying ? labels.copying : copied ? labels.copied : state === "again" ? labels.copyAgain : labels.copy}
+          </button>
+          {clock.prepareNextCopy && (
+            <button type="button" ref={nextButton} className="totp-copy-next"
+              disabled={!waiting && (!codeIsCurrent || copying)}
+              aria-pressed={waiting} title={waiting ? labels.cancel : labels.waitHint}
+              onClick={() => void toggleWait()}>
+              {waiting ? <X size={13} aria-hidden="true" /> : <Timer size={13} aria-hidden="true" />}
+              {waiting ? labels.cancel : labels.copyNext}
+            </button>
+          )}
+        </span>
       )}
     </span>
   );

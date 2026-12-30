@@ -1,6 +1,6 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
@@ -18,8 +18,73 @@ pub struct SecretClipboardStatus {
     clear_after_ms: u64,
 }
 
-#[derive(Default)]
+const CODE_CHANGED: &str = "totp_code_changed";
+const COPY_SUPERSEDED: &str = "totp_copy_superseded";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TotpCopy {
+    period: u64,
+    counter: u64,
+    ticket: Option<String>,
+}
+
+impl TotpCopy {
+    fn remaining_at(&self, now_ms: u64) -> Result<Duration, String> {
+        if !(1..=300).contains(&self.period) {
+            return Err(CODE_CHANGED.to_owned());
+        }
+        let period_ms = self.period * 1_000;
+        if now_ms / period_ms != self.counter {
+            return Err(CODE_CHANGED.to_owned());
+        }
+        let remaining = period_ms - now_ms % period_ms;
+        Ok(Duration::from_millis(
+            remaining.min(SECRET_CLIPBOARD_CLEAR_AFTER_MILLISECONDS),
+        ))
+    }
+
+    fn remaining(&self) -> Result<Duration, String> {
+        self.remaining_at(now_ms()?)
+    }
+}
+
+fn now_ms() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .map_err(|_| CODE_CHANGED.to_owned())
+}
+
+// The webview receives an opaque one-use ticket, never clipboard data or the
+// system-wide sequence number. No future code is generated or held here.
+struct PendingCopy {
+    ticket: String,
+    sequence: u32,
+    generation: u64,
+    period: u64,
+    counter: u64,
+}
+
+impl PendingCopy {
+    fn note_own_clear(&mut self, previous: u32, cleared: u32) {
+        if self.sequence == previous {
+            self.sequence = cleared;
+        }
+    }
+
+    fn matches(&self, copy: &TotpCopy, generation: u64, sequence: u32) -> bool {
+        self.generation == generation
+            && self.sequence == sequence
+            && self.period == copy.period
+            && self.counter == copy.counter
+            && copy.ticket.as_deref() == Some(self.ticket.as_str())
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct SecretClipboardState {
+    pending_copy: Arc<Mutex<Option<PendingCopy>>>,
     active_sequence: Arc<Mutex<Option<u32>>>,
     operation_lock: Arc<Mutex<()>>,
 }
@@ -43,11 +108,40 @@ pub fn inspect_secret_clipboard() -> SecretClipboardStatus {
 }
 
 #[tauri::command]
+pub fn prepare_next_totp_copy(
+    app: AppHandle,
+    vault_state: tauri::State<'_, WorkspaceVaultState>,
+    clipboard_state: tauri::State<'_, SecretClipboardState>,
+    period: u64,
+    counter: u64,
+) -> Result<String, String> {
+    let permit = begin_workspace_access(&app, &vault_state)?
+        .ok_or_else(|| "secret_clipboard_requires_encryption".to_owned())?;
+    if !(1..=300).contains(&period) || now_ms()? / (period * 1_000) + 1 != counter {
+        return Err(CODE_CHANGED.to_owned());
+    }
+    let ticket = uuid::Uuid::new_v4().to_string();
+    let mut pending = clipboard_state
+        .pending_copy
+        .lock()
+        .map_err(|_| "secret_clipboard_state_unavailable".to_owned())?;
+    *pending = Some(PendingCopy {
+        ticket: ticket.clone(),
+        sequence: platform::current_sequence()?,
+        generation: permit.generation(),
+        period,
+        counter,
+    });
+    Ok(ticket)
+}
+
+#[tauri::command]
 pub async fn copy_secret_to_clipboard(
     app: AppHandle,
     vault_state: tauri::State<'_, WorkspaceVaultState>,
     clipboard_state: tauri::State<'_, SecretClipboardState>,
     text: String,
+    totp: Option<TotpCopy>,
 ) -> Result<SecretClipboardStatus, String> {
     validate_secret_text(&text)?;
     if !platform::available() {
@@ -58,13 +152,37 @@ pub async fn copy_secret_to_clipboard(
     let access_generation = vault_state.access_generation();
     let active_sequence = clipboard_state.sequence_handle();
     let operation_lock = clipboard_state.operation_lock();
+    let pending_copy = Arc::clone(&clipboard_state.pending_copy);
+    if let Some(code) = &totp {
+        code.remaining()?;
+    }
     let text = Zeroizing::new(text);
-    let sequence = tauri::async_runtime::spawn_blocking(move || {
+    let (sequence, totp) = tauri::async_runtime::spawn_blocking(move || {
         let _guard = operation_lock
             .lock()
             .map_err(|_| "secret_clipboard_state_unavailable".to_owned())?;
         ensure_access_generation(&access_generation, Some(permit))?;
-        let sequence = platform::write_text(&text)?;
+        let sequence = platform::write_text(&text, || {
+            // OpenClipboard may retry. Check the live period and sequence
+            // while holding the clipboard, before discarding any existing data.
+            ensure_access_generation(&access_generation, Some(permit))?;
+            let mut pending = pending_copy
+                .lock()
+                .map_err(|_| "secret_clipboard_state_unavailable".to_owned())?;
+            if let Some(code) = &totp {
+                code.remaining()?;
+                if code.ticket.is_some() {
+                    let sequence = platform::current_sequence()?;
+                    if !pending.as_ref().is_some_and(|request| {
+                        request.matches(code, permit.generation(), sequence)
+                    }) {
+                        return Err(COPY_SUPERSEDED.to_owned());
+                    }
+                }
+            }
+            *pending = None;
+            Ok(())
+        })?;
         let set_result = active_sequence
             .lock()
             .map_err(|_| "secret_clipboard_state_unavailable".to_owned())
@@ -73,7 +191,7 @@ pub async fn copy_secret_to_clipboard(
             let _ = platform::clear_if_unchanged(sequence);
             return Err(error);
         }
-        Ok(sequence)
+        Ok((sequence, totp))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -86,17 +204,33 @@ pub async fn copy_secret_to_clipboard(
         if matches!(clear_result, Ok(Ok(_))) {
             forget_sequence(&active_sequence, sequence);
         } else {
-            schedule_clear_after(active_sequence, sequence, Duration::ZERO);
+            schedule_clear_after(&clipboard_state, sequence, Duration::ZERO);
         }
         return Err(error);
     }
 
-    schedule_clear(clipboard_state.sequence_handle(), sequence);
-    Ok(inspect_secret_clipboard())
+    let delay = match totp {
+        Some(code) => match code.remaining() {
+            Ok(remaining) => remaining,
+            Err(error) => {
+                schedule_clear_after(&clipboard_state, sequence, Duration::ZERO);
+                return Err(error);
+            }
+        },
+        None => Duration::from_millis(SECRET_CLIPBOARD_CLEAR_AFTER_MILLISECONDS),
+    };
+    schedule_clear_after(&clipboard_state, sequence, delay);
+    Ok(SecretClipboardStatus {
+        available: true,
+        clear_after_ms: delay.as_millis() as u64,
+    })
 }
 
 pub fn clear_active(app: &AppHandle) {
     let state = app.state::<SecretClipboardState>();
+    if let Ok(mut pending) = state.pending_copy.lock() {
+        *pending = None;
+    }
     let Ok(active) = state.active_sequence.lock() else {
         return;
     };
@@ -125,16 +259,10 @@ fn validate_secret_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn schedule_clear(active_sequence: Arc<Mutex<Option<u32>>>, sequence: u32) {
-    schedule_clear_after(
-        active_sequence,
-        sequence,
-        Duration::from_millis(SECRET_CLIPBOARD_CLEAR_AFTER_MILLISECONDS),
-    );
-}
-
-fn schedule_clear_after(active_sequence: Arc<Mutex<Option<u32>>>, sequence: u32, delay: Duration) {
+fn schedule_clear_after(state: &SecretClipboardState, sequence: u32, delay: Duration) {
+    let state = state.clone();
     tauri::async_runtime::spawn(async move {
+        let active_sequence = state.sequence_handle();
         tokio::time::sleep(delay).await;
         for attempt in 0..5 {
             let is_active = active_sequence
@@ -144,8 +272,21 @@ fn schedule_clear_after(active_sequence: Arc<Mutex<Option<u32>>>, sequence: u32,
             if !is_active {
                 return;
             }
+            let worker = state.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
-                platform::clear_if_unchanged(sequence)
+                let _guard = worker
+                    .operation_lock
+                    .lock()
+                    .map_err(|_| "secret_clipboard_state_unavailable".to_owned())?;
+                // Our own expiry may run immediately before the next code is
+                // ready. Follow only the sequence observed inside that clear.
+                if let Some(cleared) = platform::clear_if_unchanged(sequence)?
+                    && let Ok(mut pending) = worker.pending_copy.lock()
+                    && let Some(request) = pending.as_mut()
+                {
+                    request.note_own_clear(sequence, cleared);
+                }
+                Ok::<(), String>(())
             })
             .await;
             match result {
@@ -214,7 +355,18 @@ mod platform {
         true
     }
 
-    pub fn write_text(text: &str) -> Result<u32, String> {
+    pub fn current_sequence() -> Result<u32, String> {
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        if sequence == 0 {
+            return Err("secret_clipboard_sequence_unavailable".to_owned());
+        }
+        Ok(sequence)
+    }
+
+    pub fn write_text(
+        text: &str,
+        before_write: impl FnOnce() -> Result<(), String>,
+    ) -> Result<u32, String> {
         let utf16 = Zeroizing::new(
             text.encode_utf16()
                 .chain(std::iter::once(0))
@@ -238,6 +390,7 @@ mod platform {
         }
 
         let _clipboard = open_clipboard()?;
+        before_write()?;
         if unsafe { EmptyClipboard() } == 0 {
             return Err("secret_clipboard_write_failed".to_owned());
         }
@@ -245,25 +398,21 @@ mod platform {
             return Err("secret_clipboard_write_failed".to_owned());
         }
         memory.release();
-        let sequence = unsafe { GetClipboardSequenceNumber() };
-        if sequence == 0 {
-            return Err("secret_clipboard_sequence_unavailable".to_owned());
-        }
-        Ok(sequence)
+        current_sequence()
     }
 
-    pub fn clear_if_unchanged(expected_sequence: u32) -> Result<bool, String> {
+    pub fn clear_if_unchanged(expected_sequence: u32) -> Result<Option<u32>, String> {
         if unsafe { GetClipboardSequenceNumber() } != expected_sequence {
-            return Ok(false);
+            return Ok(None);
         }
         let _clipboard = open_clipboard()?;
         if unsafe { GetClipboardSequenceNumber() } != expected_sequence {
-            return Ok(false);
+            return Ok(None);
         }
         if unsafe { EmptyClipboard() } == 0 {
             return Err("secret_clipboard_clear_failed".to_owned());
         }
-        Ok(true)
+        current_sequence().map(Some)
     }
 
     fn open_clipboard() -> Result<ClipboardGuard, String> {
@@ -283,18 +432,83 @@ mod platform {
         false
     }
 
-    pub fn write_text(_text: &str) -> Result<u32, String> {
+    pub fn current_sequence() -> Result<u32, String> {
         Err("secret_clipboard_unavailable".to_owned())
     }
 
-    pub fn clear_if_unchanged(_expected_sequence: u32) -> Result<bool, String> {
-        Ok(false)
+    pub fn write_text(
+        _text: &str,
+        _before_write: impl FnOnce() -> Result<(), String>,
+    ) -> Result<u32, String> {
+        Err("secret_clipboard_unavailable".to_owned())
+    }
+
+    pub fn clear_if_unchanged(_expected_sequence: u32) -> Result<Option<u32>, String> {
+        Ok(None)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totp_validity_is_checked_at_write_time_with_a_shorter_cleanup_deadline() {
+        let mut copy = TotpCopy {
+            period: 30,
+            counter: 1,
+            ticket: None,
+        };
+        assert_eq!(copy.remaining_at(29_999).unwrap_err(), CODE_CHANGED);
+        assert_eq!(copy.remaining_at(30_000).unwrap(), Duration::from_secs(30));
+        assert_eq!(copy.remaining_at(59_999).unwrap(), Duration::from_millis(1));
+        assert_eq!(copy.remaining_at(60_000).unwrap_err(), CODE_CHANGED);
+        copy.period = 300;
+        assert_eq!(copy.remaining_at(300_000).unwrap(), Duration::from_secs(45));
+        copy.period = 0;
+        assert!(copy.remaining_at(0).is_err());
+        copy.period = 301;
+        assert!(copy.remaining_at(301_000).is_err());
+    }
+
+    #[test]
+    fn queued_copy_requires_an_unchanged_clipboard_session_and_period() {
+        let request = PendingCopy {
+            ticket: "test-ticket".to_owned(),
+            sequence: 7,
+            generation: 8,
+            period: 30,
+            counter: 2,
+        };
+        let mut copy = TotpCopy {
+            period: 30,
+            counter: 2,
+            ticket: Some(request.ticket.clone()),
+        };
+        assert!(request.matches(&copy, 8, 7));
+        assert!(!request.matches(&copy, 8, 9));
+        assert!(!request.matches(&copy, 9, 7));
+        copy.counter = 3;
+        assert!(!request.matches(&copy, 8, 7));
+        copy.counter = 2;
+        copy.ticket = Some("other-ticket".to_owned());
+        assert!(!request.matches(&copy, 8, 7));
+    }
+
+    #[test]
+    fn cleanup_only_advances_the_ticket_for_the_content_we_cleared() {
+        let mut pending = PendingCopy {
+            ticket: "test-ticket".to_owned(),
+            sequence: 12,
+            generation: 4,
+            period: 30,
+            counter: 2,
+        };
+        pending.note_own_clear(10, 11);
+        assert_eq!(pending.sequence, 12);
+        pending.note_own_clear(12, 13);
+        assert_eq!(pending.sequence, 13);
+    }
 
     #[test]
     fn secret_clipboard_rejects_empty_oversized_and_null_text() {

@@ -1131,6 +1131,7 @@ mod tests {
             "inspect_workspace_pin",
             "unlock_workspace",
             "encrypt_workspace_export",
+            "prepare_next_totp_copy",
             "copy_secret_to_clipboard",
             "exit_application",
             "restart_application",
