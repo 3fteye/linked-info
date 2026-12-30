@@ -266,7 +266,8 @@ pub async fn configure_workspace_pin(
             if metadata.pin_slot.is_none() {
                 metadata.pin_slot = Some(slot);
                 let bytes = serde_json::to_vec(&metadata).map_err(|_| UNAVAILABLE.to_owned())?;
-                if write_vault_metadata_commit_aware(&store, &bytes)? != AtomicWriteStatus::Committed
+                if write_vault_metadata_commit_aware(&store, &bytes)?
+                    != AtomicWriteStatus::Committed
                 {
                     return Err(UNAVAILABLE.to_owned());
                 }
@@ -384,7 +385,14 @@ mod tests {
 
     #[test]
     fn accepts_only_six_to_eight_ascii_digits_and_preserves_leading_zeroes() {
-        for value in ["", "12345", "123456789", " 123456", "１２３４５６", "12a456"] {
+        for value in [
+            "",
+            "12345",
+            "123456789",
+            " 123456",
+            "１２３４５６",
+            "12a456",
+        ] {
             assert_eq!(validate_pin(value).unwrap_err(), BAD_FORMAT);
         }
         for value in [PIN, "0012345", "00123456"] {
@@ -393,19 +401,31 @@ mod tests {
         let credential = enrolled();
         let key = verify_pin(&credential, SLOT, PIN, |_| Ok(())).unwrap();
         assert_eq!(*key, KEY);
-        assert_eq!(verify_pin(&credential, SLOT, "123400", |_| Ok(())).unwrap_err(), INVALID);
+        assert_eq!(
+            verify_pin(&credential, SLOT, "123400", |_| Ok(())).unwrap_err(),
+            INVALID
+        );
     }
 
     #[test]
     fn lockout_survives_restart_and_only_the_primary_path_resets_it() {
         let first = enrolled();
         for _ in 1..MAX_FAILURES {
-            assert_eq!(verify_pin(&first, SLOT, "888888", |_| Ok(())).unwrap_err(), INVALID);
+            assert_eq!(
+                verify_pin(&first, SLOT, "888888", |_| Ok(())).unwrap_err(),
+                INVALID
+            );
         }
         let next = TestCredential::default();
         next.write(&first.read().unwrap().unwrap()).unwrap();
-        assert_eq!(verify_pin(&next, SLOT, "888888", |_| Ok(())).unwrap_err(), BLOCKED);
-        assert_eq!(verify_pin(&next, SLOT, PIN, |_| Ok(())).unwrap_err(), BLOCKED);
+        assert_eq!(
+            verify_pin(&next, SLOT, "888888", |_| Ok(())).unwrap_err(),
+            BLOCKED
+        );
+        assert_eq!(
+            verify_pin(&next, SLOT, PIN, |_| Ok(())).unwrap_err(),
+            BLOCKED
+        );
         reset_failures(&next).unwrap();
         assert_eq!(*verify_pin(&next, SLOT, PIN, |_| Ok(())).unwrap(), KEY);
     }
@@ -439,7 +459,10 @@ mod tests {
             .save(&credential)
             .unwrap();
         assert!(verify_pin(&credential, SLOT, PIN, |_| Ok(())).is_err());
-        assert_eq!(*verify_pin(&credential, SLOT, "12345678", |_| Ok(())).unwrap(), KEY);
+        assert_eq!(
+            *verify_pin(&credential, SLOT, "12345678", |_| Ok(())).unwrap(),
+            KEY
+        );
         credential.remove().unwrap();
         assert!(verify_pin(&credential, SLOT, "12345678", |_| Ok(())).is_err());
     }
@@ -470,7 +493,10 @@ mod tests {
         vault.pin_slot = Some(SLOT.into());
         let changed = rewrap_vault_metadata(vault, "another test password", &KEY).unwrap();
         assert_eq!(changed.pin_slot.as_deref(), Some(SLOT));
-        assert_eq!(unwrap_data_key(&changed, "another test password").unwrap(), KEY);
+        assert_eq!(
+            unwrap_data_key(&changed, "another test password").unwrap(),
+            KEY
+        );
         let exported = encrypt_export("synthetic", &changed, &KEY).unwrap();
         assert!(!exported.contains(SLOT));
         assert!(!exported.contains("pinSlot"));
