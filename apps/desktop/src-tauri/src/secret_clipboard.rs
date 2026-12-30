@@ -173,9 +173,10 @@ pub async fn copy_secret_to_clipboard(
                 code.remaining()?;
                 if code.ticket.is_some() {
                     let sequence = platform::current_sequence()?;
-                    if !pending.as_ref().is_some_and(|request| {
-                        request.matches(code, permit.generation(), sequence)
-                    }) {
+                    if !pending
+                        .as_ref()
+                        .is_some_and(|request| request.matches(code, permit.generation(), sequence))
+                    {
                         return Err(COPY_SUPERSEDED.to_owned());
                     }
                 }
