@@ -3145,6 +3145,16 @@ function App({
     setWorkspace(next);
   }
 
+  async function primaryStillMatches(before: WorkspaceSnapshot): Promise<boolean> {
+    try {
+      const primary = await persistence.load();
+      return primary.status === "ready" &&
+        serializeStoredWorkspace(primary.workspace) === serializeStoredWorkspace(before);
+    } catch {
+      return false;
+    }
+  }
+
   async function persistWorkspaceChange(
     next: WorkspaceSnapshot,
     kind: "document" | "extension",
@@ -3161,9 +3171,23 @@ function App({
       if (!capsuleOwnerAliveRef.current) throw new Error("workspace_session_disposed");
       recordHistory(captureWorkspaceHistory(before), captureWorkspaceHistory(next));
       publishWorkspaceChange(next);
+      workspaceMutationBlockedRef.current = false;
+    } catch (error) {
+      // A rejected save may have written the primary before legacy cleanup
+      // failed. Only a confirmed unchanged primary makes a retry safe.
+      const unchanged = capsuleOwnerAliveRef.current && await primaryStillMatches(before);
+      if (capsuleOwnerAliveRef.current) {
+        if (unchanged) {
+          workspaceMutationBlockedRef.current = false;
+        } else {
+          skipUnmountFlushRef.current = true;
+          setPersistenceRecoveryRequired(true);
+          setPersistenceReady(false);
+        }
+      }
+      throw error;
     } finally {
       pendingWorkspaceCommitRef.current = null;
-      if (capsuleOwnerAliveRef.current) workspaceMutationBlockedRef.current = false;
     }
   }
 
@@ -3839,9 +3863,6 @@ function App({
           ? extensionProposalErrorMessage(error)
           : t("extensions.proposal.saveFailed"),
       );
-      void persistence.save(workspaceRef.current).catch(() => {
-        setBackupStatus(t("storage.saveFailed"));
-      });
     } finally {
       extensionProposalApplyBusyRef.current = false;
     }
@@ -5235,6 +5256,7 @@ function App({
 
   async function createOffsiteSnapshot() {
     if (
+      workspaceMutationBlockedRef.current ||
       selectedOffsiteTargetId === null ||
       offsiteBusy ||
       offsiteConfigRecoveryRequiredRef.current

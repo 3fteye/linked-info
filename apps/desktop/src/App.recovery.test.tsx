@@ -92,7 +92,8 @@ vi.mock("./workspaceFileBridge", () => ({
 import { importDocumentDraft, importTextDocument } from "./documentImportBridge";
 import App from "./App";
 import i18n from "./i18n";
-import { parseStoredWorkspaceText } from "./workspaceStore";
+import { parseStoredWorkspaceText, serializeStoredWorkspace } from "./workspaceStore";
+import { createTauriWorkspacePersistence } from "./workspaceTauriPersistence";
 import { unavailableEmbeddingGateway, unavailableLocalEmbeddingRuntime } from "./embeddingBridge";
 import { unavailableEmbeddingVectorCache } from "./embeddingCache";
 import { localEmbeddingSettingsStore } from "./embeddingSettings";
@@ -580,6 +581,54 @@ describe("App recovery transaction boundary", () => {
     expect(canvasHarness.canUndo).toBe(false);
     expect(await persistence.load()).toMatchObject({ workspace: { nodes: initial.nodes, references: [] } });
   });
+
+  it.each(["changed", "unreadable"] as const)(
+    "blocks stale edits and close writes after a post-write import failure with a %s primary",
+    async (outcome) => {
+      let primary = serializeStoredWorkspace(workspace(currentNodeId, "Current"));
+      let imported = false;
+      const write = vi.fn(async (_slot: string, contents: string) => {
+        primary = contents;
+        const stored = parseStoredWorkspaceText(contents);
+        imported = stored.status === "ready" && stored.workspace.nodes.length > 1;
+      });
+      const persistence = createTauriWorkspacePersistence({
+        async read(slot) {
+          if (slot === "recovery") return null;
+          if (imported && outcome === "unreadable") throw new Error("synthetic read failed");
+          return primary;
+        },
+        async swap() { throw new Error("unexpected swap"); },
+        write,
+      }, {
+        load: () => ({ status: "missing" }),
+        remove() {
+          if (imported) throw new Error("synthetic post-write cleanup failed");
+        },
+      });
+      let closeFlush!: () => Promise<void>;
+      await renderApp({
+        persistence,
+        lifecycle: { async registerCloseFlush(flush) { closeFlush = flush; return () => {}; } },
+        security: unavailableWorkspaceSecurity,
+        updateStatus: vi.fn(),
+      });
+      await previewSyntheticDocument();
+      const staleEdit = canvasHarness.editName;
+      await click("workspace-restore-confirm");
+      await waitUntil(() => container.querySelector("#storage-recovery-title") !== null);
+      expect(container.querySelector('[data-testid="mock-canvas"]')).toBeNull();
+      const saved = write.mock.calls.length;
+      await act(async () => {
+        staleEdit?.("Stale");
+        await closeFlush();
+        root.render(<></>);
+      });
+      expect(write.mock.calls).toHaveLength(saved);
+      const stored = parseStoredWorkspaceText(primary);
+      expect(stored.status === "ready" && stored.workspace.nodes.length).toBe(3);
+    },
+  );
 
   it("requires a fresh document preview after a workspace edit", async () => {
     const persistence = memoryPersistence(workspace(currentNodeId, "Current"));
