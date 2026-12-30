@@ -1585,6 +1585,31 @@ test("placing existing content lists only missing positions and undo preserves t
   expect((await storedWorkspace(page)).nodes).toHaveLength(2);
 });
 
+for (const savedViewport of [true, false]) {
+  test(`inspector locates a shared node on a canvas ${savedViewport ? "with" : "without"} a saved viewport`, async ({ page }) => {
+    // Each index adds 20 px on both axes. Reversing puts the shared node 1200 px away.
+    const nodes = gridNodes(61, 1);
+    const shared = nodes[0];
+    const main = syntheticId(301);
+    const archive = syntheticId(302);
+    const viewport = { x: 0, y: 0, zoom: 1 };
+    await openSyntheticMultiCanvasWorkspace(page, nodes, [
+      { id: main, name: "Main", nodeIds: [shared.id], viewport },
+      {
+        id: archive,
+        name: "Archive",
+        nodeIds: nodes.map((item) => item.id).reverse(),
+        viewport: savedViewport ? viewport : null,
+      },
+    ], main);
+    await node(page, shared.id).getByTestId("node-inspect").click();
+    await page.getByTestId("inspector-locate").filter({ hasText: "Archive" }).click();
+    await expect(page.getByTestId("canvas-select")).toHaveValue(archive);
+    await expect(node(page, shared.id)).toHaveAttribute("data-selected", "true");
+    await expect(node(page, shared.id)).toBeInViewport({ ratio: 0.9 });
+  });
+}
+
 test("following a relationship reveals a filtered target without clearing the original search", async ({ page }) => {
   const [a, b] = gridNodes(2, 1);
   await openSyntheticWorkspace(page, [a, b], [{ sourceNodeId: a.id, targetNodeId: b.id }]);

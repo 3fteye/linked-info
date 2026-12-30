@@ -2121,6 +2121,8 @@ export default function GraphCanvas({
     lastWorkspaceViewportRef.current = viewport;
 
     if (viewport === null) {
+      // A user-requested destination takes precedence over fitting the whole canvas.
+      if (focusRequest !== null && focusRequest.token !== handledFocusRequestTokenRef.current) return;
       const fitTimer = window.setTimeout(() => {
         void flowInstance.fitView({ maxZoom: 1, padding: 0.25 });
       }, 0);
@@ -2131,7 +2133,7 @@ export default function GraphCanvas({
     if (!canvasViewportsEqual(currentViewport, viewport)) {
       void flowInstance.setViewport(viewport, { duration: 0 });
     }
-  }, [flowInstance, viewport]);
+  }, [flowInstance, focusRequest, viewport]);
 
   const layoutByNode = useMemo(
     () => new Map(layout.map((item) => [item.nodeId, item])),
@@ -2264,7 +2266,16 @@ export default function GraphCanvas({
     const targets = flowNodesRef.current.filter((node) =>
       requestedNodeIds.has(node.id),
     );
-    if (targets.length === 0 || flowInstance === null) {
+    // A shared node can still have its previous canvas position until React
+    // Flow applies the destination layout. Keep the request pending until then.
+    if (
+      flowInstance === null ||
+      targets.length !== requestedNodeIds.size ||
+      targets.some(({ id, position }) => {
+        const placement = layoutByNode.get(id);
+        return !placement || placement.x !== position.x || placement.y !== position.y;
+      })
+    ) {
       return;
     }
     handledFocusRequestTokenRef.current = focusRequest.token;
@@ -2282,7 +2293,7 @@ export default function GraphCanvas({
       })),
     );
     frameCanvasNodes(targets, targets.length === 1 ? 1.4 : 1);
-  }, [focusRequest, filteredOutNodeIdSet, flowInstance, flowNodes, frameCanvasNodes, setFlowNodes]);
+  }, [focusRequest, filteredOutNodeIdSet, flowInstance, flowNodes, frameCanvasNodes, layoutByNode, setFlowNodes]);
 
   useEffect(() => {
     if (navigationFocusNodeId === null) {
@@ -3610,7 +3621,7 @@ export default function GraphCanvas({
         elementsSelectable={!spacePanActive && pointSelection === null}
         elevateNodesOnSelect={false}
         defaultViewport={viewport ?? defaultCanvasViewport}
-        fitView={viewport === null}
+        fitView={viewport === null && focusRequest === null}
         fitViewOptions={{ maxZoom: 1, padding: 0.25 }}
         maxZoom={maximumCanvasZoom}
         minZoom={minimumCanvasZoom}
