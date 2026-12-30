@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "./workspaceComparison";
 import type {
   InformationNode,
   NodeReference,
@@ -19,7 +20,11 @@ export interface WorkspaceHistoryEntry {
   after: WorkspaceHistoryState;
 }
 
+export type HistoryDirection = "undo" | "redo";
+
 export interface WorkspaceHistoryTimeline {
+  // A replacement lives in the recovery slot, outside the in-memory stack.
+  replacement: HistoryDirection | null;
   undo: WorkspaceHistoryEntry[];
   redo: WorkspaceHistoryEntry[];
 }
@@ -29,8 +34,24 @@ export interface WorkspaceHistoryStep {
   timeline: WorkspaceHistoryTimeline;
 }
 
-export function emptyWorkspaceHistoryTimeline(): WorkspaceHistoryTimeline {
-  return { undo: [], redo: [] };
+export function emptyWorkspaceHistoryTimeline(
+  replacement: HistoryDirection | null = null,
+): WorkspaceHistoryTimeline {
+  return { undo: [], redo: [], replacement };
+}
+
+export function canSwapWorkspaceHistory(
+  timeline: WorkspaceHistoryTimeline,
+  direction: HistoryDirection,
+): boolean {
+  return timeline.replacement === direction && timeline[direction].length === 0;
+}
+
+export function workspaceHistoryAvailability(timeline: WorkspaceHistoryTimeline) {
+  return {
+    canUndo: timeline.undo.length > 0 || timeline.replacement === "undo",
+    canRedo: timeline.redo.length > 0 || timeline.replacement === "redo",
+  };
 }
 
 export function captureWorkspaceHistory(
@@ -57,13 +78,14 @@ export function workspaceHistoryStatesEqual(
     ...state,
     view: {
       ...state.view,
+      bookmarks: state.view.bookmarks ?? [],
       timeline: state.view.timeline ?? null,
       canvases: state.view.canvases.map(({ viewport: _viewport, ...canvas }) =>
         canvas,
       ),
     },
   });
-  return JSON.stringify(withoutViewports(left)) === JSON.stringify(withoutViewports(right));
+  return jsonValuesEqual(withoutViewports(left), withoutViewports(right));
 }
 
 export function appendWorkspaceHistory(
@@ -80,7 +102,8 @@ export function appendWorkspaceHistory(
   }
 
   return {
-    undo: [...timeline.undo.slice(-(limit - 1)), { before, after }],
+    replacement: timeline.replacement === "redo" ? null : timeline.replacement,
+    undo: [...timeline.undo, { before, after }].slice(-limit),
     redo: [],
   };
 }
@@ -95,6 +118,7 @@ export function stepWorkspaceHistoryBackward(
   return {
     state: entry.before,
     timeline: {
+      replacement: timeline.replacement,
       undo: timeline.undo.slice(0, -1),
       redo: [...timeline.redo, entry],
     },
@@ -111,6 +135,7 @@ export function stepWorkspaceHistoryForward(
   return {
     state: entry.after,
     timeline: {
+      replacement: timeline.replacement,
       undo: [...timeline.undo, entry],
       redo: timeline.redo.slice(0, -1),
     },

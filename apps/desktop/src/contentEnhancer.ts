@@ -193,9 +193,9 @@ export function contentForSemanticAnalysis(content: string | null): string | nul
   return contentEnhancerRegistry.semanticText(content);
 }
 
-export function contentForExtensionSnapshot(
-  content: string | null,
-): string | null {
+// Read-only surfaces and extensions never activate markers, including examples
+// inside Markdown fences. Strip the payload before any shortening or formatting.
+function redactedText(content: string | null, mask: string): string | null {
   if (content === null) {
     return null;
   }
@@ -206,15 +206,21 @@ export function contentForExtensionSnapshot(
         return segment.text;
       }
       if (segment.kind === "totp") {
-        return "";
+        return mask;
       }
-      if (segment.marker.definition === null) {
+      if (!segment.marker.definition?.excludeFromSemanticAnalysis) {
         return segment.marker.raw;
       }
-      if (!segment.marker.definition.excludeFromSemanticAnalysis) {
-        return segment.marker.raw;
-      }
-      return segment.marker.attributes.note?.trim() ?? "";
+      const note = segment.marker.attributes.note?.trim() ?? "";
+      return note && mask ? `${note} ${mask}` : note || mask;
     })
     .join("");
+}
+
+export function contentForExtensionSnapshot(content: string | null): string | null {
+  return redactedText(content, "");
+}
+
+export function contentForReadOnlyPreview(content: string | null): string | null {
+  return redactedText(content, "••••••••");
 }

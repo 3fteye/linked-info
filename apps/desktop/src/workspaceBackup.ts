@@ -1,16 +1,12 @@
+import type { WorkspaceSnapshot } from "./workspaceData";
 import {
-  migrateWorkspaceSnapshotV1,
-  migrateWorkspaceSnapshotV2,
-  migrateWorkspaceSnapshotV3,
-  migrateWorkspaceSnapshotV4,
-  migrateWorkspaceSnapshotV5,
-  parseWorkspaceSnapshot,
-  parseWorkspaceSnapshotV6,
-  type WorkspaceSnapshot,
-} from "./workspaceData";
+  currentWorkspaceStorageVersion,
+  isWorkspaceVersion,
+  readWorkspaceDocument,
+  workspaceDocumentForWrite,
+} from "./workspaceDocument";
 
 const exportFormat = "linked-info-workspace";
-const exportVersion = 6;
 
 export type WorkspaceImportFailure =
   | "invalidJson"
@@ -34,7 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function serializeWorkspaceExport(workspace: WorkspaceSnapshot): string {
-  const validated = parseWorkspaceSnapshot(workspace);
+  const validated = workspaceDocumentForWrite(workspace);
   if (validated === null) {
     throw new Error("refusing to export an invalid workspace snapshot");
   }
@@ -42,16 +38,9 @@ export function serializeWorkspaceExport(workspace: WorkspaceSnapshot): string {
   return JSON.stringify(
     {
       format: exportFormat,
-      version: exportVersion,
+      version: currentWorkspaceStorageVersion,
       exportedAt: new Date().toISOString(),
-      workspace: {
-        ...validated,
-        view: {
-          ...validated.view,
-          bookmarks: validated.view.bookmarks ?? [],
-          timeline: validated.view.timeline ?? null,
-        },
-      },
+      workspace: validated,
     },
     null,
     2,
@@ -69,14 +58,7 @@ export function parseWorkspaceExport(text: string): WorkspaceImportResult {
   if (!isRecord(document) || document.format !== exportFormat) {
     return { ok: false, reason: "invalidFormat" };
   }
-  if (
-    document.version !== 1 &&
-    document.version !== 2 &&
-    document.version !== 3 &&
-    document.version !== 4 &&
-    document.version !== 5 &&
-    document.version !== exportVersion
-  ) {
+  if (!isWorkspaceVersion(document.version)) {
     return { ok: false, reason: "unsupportedVersion" };
   }
   if (
@@ -85,30 +67,7 @@ export function parseWorkspaceExport(text: string): WorkspaceImportResult {
   ) {
     return { ok: false, reason: "invalidFormat" };
   }
-  if (
-    (document.version === 5 || document.version === exportVersion) &&
-    (!isRecord(document.workspace) ||
-      !isRecord(document.workspace.view) ||
-      !Object.prototype.hasOwnProperty.call(
-        document.workspace.view,
-        "bookmarks",
-      ))
-  ) {
-    return { ok: false, reason: "invalidWorkspace" };
-  }
-
-  const workspace =
-    document.version === 1
-      ? migrateWorkspaceSnapshotV1(document.workspace)
-      : document.version === 2
-        ? migrateWorkspaceSnapshotV2(document.workspace)
-        : document.version === 3
-          ? migrateWorkspaceSnapshotV3(document.workspace)
-          : document.version === 4
-            ? migrateWorkspaceSnapshotV4(document.workspace)
-            : document.version === 5
-              ? migrateWorkspaceSnapshotV5(document.workspace)
-              : parseWorkspaceSnapshotV6(document.workspace);
+  const workspace = readWorkspaceDocument(document.version, document.workspace);
   if (workspace === null) {
     return { ok: false, reason: "invalidWorkspace" };
   }

@@ -507,6 +507,43 @@ describe("createTauriWorkspacePersistence", () => {
     await expect(persistence.save(restored)).resolves.toBeUndefined();
   });
 
+  it("blocks swaps during exclusive work and until the committed primary is reloaded", async () => {
+    const bridge = new MemoryFileBridge();
+    const persistence = createTauriWorkspacePersistence(bridge, new MemoryLegacySource());
+    const before = validWorkspace("Primary");
+    await persistence.save(before);
+    await persistence.preserveForRecovery(validWorkspace("Recovery"));
+    await persistence.runExclusiveTransaction(async () => {
+      await expect(persistence.swapWithRecovery()).rejects.toThrow(
+        "workspace_persistence_transaction_in_progress",
+      );
+      return { status: "committed" };
+    });
+    await expect(persistence.swapWithRecovery()).rejects.toThrow(
+      "workspace_persistence_reload_required",
+    );
+    expect(await persistence.load()).toEqual({ status: "ready", workspace: before });
+    expect((await persistence.swapWithRecovery()).status).toBe("committed");
+  });
+
+  it("reserves a swap before draining writes, so concurrent slot changes cannot overlap", async () => {
+    const persistence = createTauriWorkspacePersistence(new MemoryFileBridge(), new MemoryLegacySource());
+    const primary = validWorkspace("Primary");
+    const recovery = validWorkspace("Recovery");
+    await persistence.save(primary);
+    const saving = persistence.preserveForRecovery(recovery);
+    const swapping = persistence.swapWithRecovery();
+    const second = persistence.swapWithRecovery();
+    const transaction = persistence.runExclusiveTransaction(async () => ({ status: "committed" }));
+    await Promise.all([
+      saving,
+      expect(swapping).resolves.toEqual({ status: "committed", workspace: recovery }),
+      expect(second).rejects.toThrow("workspace_persistence_transaction_in_progress"),
+      expect(transaction).rejects.toThrow("workspace_persistence_transaction_in_progress"),
+    ]);
+    expect(await persistence.loadRecovery()).toEqual({ status: "ready", workspace: primary });
+  });
+
   it("does not release transaction quarantine through a read before commit", async () => {
     const bridge = new MemoryFileBridge();
     const persistence = createTauriWorkspacePersistence(bridge, new MemoryLegacySource());

@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -9,6 +10,7 @@ import {
 } from "react";
 import {
   generateTotp,
+  totpCounter,
   totpRemainingSeconds,
   type TotpConfiguration,
   type TotpDirective,
@@ -16,6 +18,8 @@ import {
 
 export interface TotpContentLabels {
   copy: string;
+  copyAgain: string;
+  failed: string;
   generating: string;
   invalid: string;
   masked: string;
@@ -28,60 +32,44 @@ interface TotpContentLineProps {
   onCopySecret?: (value: string) => void;
 }
 
-const TotpSecondClockContext = createContext<number | null>(null);
+interface SecondClock {
+  timestampMs: number;
+  refresh: () => void;
+}
 
-function useAlignedSecondClock(): number {
-  const sharedTimestampMs = useContext(TotpSecondClockContext);
-  const usesSharedClock = sharedTimestampMs !== null;
-  const [localTimestampMs, setLocalTimestampMs] = useState(() => Date.now());
+const TotpSecondClockContext = createContext<SecondClock | null>(null);
+
+function useAlignedSecondClock(enabled: boolean): SecondClock {
+  const [timestampMs, setTimestampMs] = useState(() => Date.now());
+  const refresh = useCallback(() => setTimestampMs(Date.now()), []);
 
   useEffect(() => {
-    if (usesSharedClock) {
-      return;
-    }
-    let timer: number | null = null;
-    const scheduleNextSecond = () => {
-      const now = Date.now();
-      const delay = Math.max(50, 1_020 - (now % 1_000));
+    if (!enabled) return;
+    let timer: number;
+    const schedule = () => {
+      const delay = Math.max(50, 1_020 - (Date.now() % 1_000));
       timer = window.setTimeout(() => {
-        setLocalTimestampMs(Date.now());
-        scheduleNextSecond();
+        refresh();
+        schedule();
       }, delay);
     };
-    scheduleNextSecond();
+    schedule();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [usesSharedClock]);
+  }, [enabled, refresh]);
 
-  return sharedTimestampMs ?? localTimestampMs;
+  return useMemo(() => ({ timestampMs, refresh }), [timestampMs, refresh]);
 }
 
 export function TotpSecondClockProvider({ children }: { children: ReactNode }) {
-  const [timestampMs, setTimestampMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    let timer: number | null = null;
-    const scheduleNextSecond = () => {
-      const now = Date.now();
-      const delay = Math.max(50, 1_020 - (now % 1_000));
-      timer = window.setTimeout(() => {
-        setTimestampMs(Date.now());
-        scheduleNextSecond();
-      }, delay);
-    };
-    scheduleNextSecond();
-    return () => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
-    };
-  }, []);
-
+  const clock = useAlignedSecondClock(true);
   return (
-    <TotpSecondClockContext.Provider value={timestampMs}>
+    <TotpSecondClockContext.Provider value={clock}>
       {children}
     </TotpSecondClockContext.Provider>
   );
@@ -112,7 +100,10 @@ export function TotpContentLine({
   labels,
   onCopySecret,
 }: TotpContentLineProps) {
-  const timestampMs = useAlignedSecondClock();
+  const sharedClock = useContext(TotpSecondClockContext);
+  const localClock = useAlignedSecondClock(sharedClock === null);
+  const { timestampMs, refresh } = sharedClock ?? localClock;
+  const [copyAgain, setCopyAgain] = useState(false);
   const [generated, setGenerated] = useState<{
     code: string;
     configuration: TotpConfiguration;
@@ -129,11 +120,15 @@ export function TotpContentLine({
   const counter =
     configuration === null
       ? null
-      : Math.floor(timestampMs / 1_000 / configuration.period);
+      : totpCounter(configuration.period, timestampMs);
   const code =
     generated?.configuration === configuration ? generated.code : null;
   const codeIsCurrent = code !== null && generated?.counter === counter;
   const generationFailed = failedConfiguration === configuration;
+
+  useEffect(() => {
+    setCopyAgain(false);
+  }, [configuration]);
 
   useEffect(() => {
     if (configuration === null || counter === null) {
@@ -170,9 +165,15 @@ export function TotpContentLine({
 
   if (configuration === null || generationFailed) {
     return (
-      <span className="totp-content-line" data-status="invalid" role="alert">
+      <span
+        className="totp-content-line"
+        data-status={configuration === null ? "invalid" : "failed"}
+        role="alert"
+      >
         <span className="totp-content-label">TOTP</span>
-        <span className="totp-content-error">{labels.invalid}</span>
+        <span className="totp-content-error">
+          {configuration === null ? labels.invalid : labels.failed}
+        </span>
       </span>
     );
   }
@@ -197,14 +198,20 @@ export function TotpContentLine({
           disabled={!codeIsCurrent}
           onClick={(event) => {
             event.stopPropagation();
-            if (code !== null && codeIsCurrent) {
-              onCopySecret(code);
+            if (code === null || !codeIsCurrent) return;
+            // A suspended WebView can receive a click before its next timer.
+            if (counter !== totpCounter(configuration.period, Date.now())) {
+              setCopyAgain(true);
+              refresh();
+              return;
             }
+            setCopyAgain(false);
+            onCopySecret(code);
           }}
           onPointerDown={(event) => event.stopPropagation()}
           type="button"
         >
-          {labels.copy}
+          {copyAgain ? labels.copyAgain : labels.copy}
         </button>
       )}
     </span>

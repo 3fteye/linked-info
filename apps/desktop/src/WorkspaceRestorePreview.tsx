@@ -25,6 +25,7 @@ import {
   createWorkspaceViewMetadataComparison,
   type WorkspaceViewMetadataComparison,
 } from "./workspaceComparison";
+import { restoreNodePreview } from "./nodePreview";
 import "@xyflow/react/dist/style.css";
 
 type PreviewMode = "before" | "after" | "overlay";
@@ -156,7 +157,7 @@ function makeNode(
     position: { x: layout.x, y: layout.y },
     data: {
       name: node.name,
-      content: node.content,
+      content: restoreNodePreview(node),
       status,
       badges,
       manualHeight: layout.height !== undefined,

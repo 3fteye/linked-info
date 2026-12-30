@@ -1,13 +1,12 @@
+import type { WorkspaceSnapshot } from "./workspaceData";
 import {
-  migrateWorkspaceSnapshotV1,
-  migrateWorkspaceSnapshotV2,
-  migrateWorkspaceSnapshotV3,
-  migrateWorkspaceSnapshotV4,
-  migrateWorkspaceSnapshotV5,
-  parseWorkspaceSnapshot,
-  type WorkspaceSnapshot,
-} from "./workspaceData";
+  currentWorkspaceStorageVersion,
+  isWorkspaceVersion,
+  readWorkspaceDocument,
+  workspaceDocumentForWrite,
+} from "./workspaceDocument";
 
+export { currentWorkspaceStorageVersion } from "./workspaceDocument";
 export {
   activeWorkspaceCanvas,
   defaultCanvasId,
@@ -69,7 +68,6 @@ export type WorkspaceStorageSlot = "primary" | "recovery";
 
 const workspaceStorageKey = "linked-info.workspace.v1";
 const workspaceRecoveryStorageKey = "linked-info.workspace.recovery.v1";
-export const currentWorkspaceStorageVersion = 6;
 
 function storageKey(slot: WorkspaceStorageSlot): string {
   return slot === "primary" ? workspaceStorageKey : workspaceRecoveryStorageKey;
@@ -83,43 +81,27 @@ export function parseStoredWorkspaceText(raw: string): WorkspaceLoadResult {
     return { status: "invalid", raw };
   }
 
-  if (typeof stored !== "object" || stored === null || !("version" in stored)) {
+  if (
+    typeof stored !== "object" ||
+    stored === null ||
+    !("version" in stored) ||
+    !isWorkspaceVersion(stored.version)
+  ) {
     return { status: "invalid", raw };
   }
 
-  const workspace =
-    stored.version === 1
-      ? migrateWorkspaceSnapshotV1(stored)
-      : stored.version === 2
-        ? migrateWorkspaceSnapshotV2(stored)
-        : stored.version === 3
-          ? migrateWorkspaceSnapshotV3(stored)
-          : stored.version === 4
-            ? migrateWorkspaceSnapshotV4(stored)
-            : stored.version === 5
-              ? migrateWorkspaceSnapshotV5(stored)
-              : stored.version === currentWorkspaceStorageVersion
-                ? parseWorkspaceSnapshot(stored)
-                : null;
+  const workspace = readWorkspaceDocument(stored.version, stored);
   return workspace === null
     ? { status: "invalid", raw }
     : { status: "ready", workspace };
 }
 
 export function serializeStoredWorkspace(workspace: WorkspaceSnapshot): string {
-  const validated = parseWorkspaceSnapshot(workspace);
+  const validated = workspaceDocumentForWrite(workspace);
   if (validated === null) {
     throw new Error("refusing to persist an invalid workspace snapshot");
   }
-  return JSON.stringify({
-    version: currentWorkspaceStorageVersion,
-    ...validated,
-    view: {
-      ...validated.view,
-      bookmarks: validated.view.bookmarks ?? [],
-      timeline: validated.view.timeline ?? null,
-    },
-  });
+  return JSON.stringify({ version: currentWorkspaceStorageVersion, ...validated });
 }
 
 export function loadLegacyBrowserWorkspace(

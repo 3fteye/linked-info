@@ -3,10 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseTotpDirectiveLine } from "./totp";
-import { TotpContentLine, type TotpContentLabels } from "./totpContent";
+import { TotpContentLine, TotpSecondClockProvider, type TotpContentLabels } from "./totpContent";
 
 const labels: TotpContentLabels = {
   copy: "Copy code",
+  copyAgain: "Copy again",
+  failed: "Unable to generate code",
   generating: "Generating",
   invalid: "Invalid TOTP secret",
   masked: "Secret hidden",
@@ -75,6 +77,42 @@ describe("TotpContentLine", () => {
     expect(container.querySelector('[data-status="invalid"]')).not.toBeNull();
     expect(container.textContent).toContain(labels.invalid);
     expect(container.textContent).not.toContain("malformed-secret");
+  });
+
+  it("does not copy a stale code when the clock advances before the next tick", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(59_900);
+    vi.spyOn(globalThis.crypto.subtle, "sign").mockResolvedValue(new ArrayBuffer(20));
+    const directive = parseTotpDirectiveLine("TOTP: jbsw y3dp ehpk 3pxp")!;
+    const copy = vi.fn();
+    await act(async () => {
+      root.render(
+        <TotpSecondClockProvider>
+          <TotpContentLine directive={directive} labels={labels} onCopySecret={copy} />
+        </TotpSecondClockProvider>,
+      );
+    });
+    const button = container.querySelector<HTMLButtonElement>(".totp-content-copy")!;
+    expect(button.disabled).toBe(false);
+    vi.setSystemTime(60_001);
+    await act(async () => button.click());
+    expect(copy).not.toHaveBeenCalled();
+    expect(button.textContent).toBe(labels.copyAgain);
+    expect(container.querySelector(".totp-content-remaining")?.textContent).toBe("30s");
+    act(() => button.click());
+    expect(copy).toHaveBeenCalledOnce();
+    expect(button.textContent).toBe(labels.copy);
+  });
+
+  it("distinguishes generation failures from invalid input without exposing the cause", async () => {
+    vi.spyOn(globalThis.crypto.subtle, "sign").mockRejectedValue(new Error("private failure"));
+    const directive = parseTotpDirectiveLine("TOTP: jbsw y3dp ehpk 3pxp")!;
+    await act(async () => {
+      root.render(<TotpContentLine directive={directive} labels={labels} />);
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(labels.failed);
+    expect(container.textContent).not.toContain(labels.invalid);
+    expect(container.textContent).not.toContain("private failure");
   });
 
   it("keeps the previous code and copy button in place while the next period loads", async () => {

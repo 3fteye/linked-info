@@ -21,6 +21,39 @@ describe("independent capture editor", () => {
     expect(bridge.create).toHaveBeenCalledOnce();
   });
 
+  it("does not replace the new draft list with a poll from an older selection", async () => {
+    const { bridge } = syntheticCaptureBridge();
+    const editor = new CaptureEditor(bridge);
+    await editor.initialize();
+    editor.edit("content", "Previous draft");
+    await editor.flush();
+    const oldSummaries = await bridge.list();
+    const slowList = deferred<typeof oldSummaries>();
+    vi.mocked(bridge.list).mockReturnValueOnce(slowList.promise);
+    const polling = editor.refresh();
+    await editor.newDraft();
+    const selectedId = editor.snapshot().record!.id;
+    slowList.resolve(oldSummaries);
+    await polling;
+    expect(editor.snapshot().summaries.map((item) => item.id)).toContain(selectedId);
+  });
+
+  it("does not overwrite a local save failure with a late polling error", async () => {
+    const { bridge } = syntheticCaptureBridge();
+    const editor = new CaptureEditor(bridge);
+    await editor.initialize();
+    const slowList = deferred<Awaited<ReturnType<typeof bridge.list>>>();
+    vi.mocked(bridge.list).mockReturnValueOnce(slowList.promise);
+    const polling = editor.refresh();
+    vi.mocked(bridge.save).mockRejectedValueOnce("capture_capacity");
+    editor.edit("content", "Unsaved");
+    await expect(editor.flush()).rejects.toBe("capture_capacity");
+    slowList.reject("capture_io");
+    await polling;
+    expect(editor.snapshot().notice).toBe("capture.capacity");
+    expect(editor.snapshot().local).toBe("failed");
+  });
+
   it("serializes revisions and never clears newer text when an older autosave completes", async () => {
     const { bridge } = syntheticCaptureBridge();
     const editor = new CaptureEditor(bridge);

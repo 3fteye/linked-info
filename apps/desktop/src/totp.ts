@@ -130,6 +130,10 @@ function counterBytes(counter: bigint): Uint8Array {
   return bytes;
 }
 
+export function totpCounter(period: number, timestampMs: number): number {
+  return Math.floor(timestampMs / 1_000 / period);
+}
+
 export async function generateTotp(
   configuration: TotpConfiguration,
   timestampMs: number,
@@ -137,9 +141,7 @@ export async function generateTotp(
   if (!Number.isFinite(timestampMs) || timestampMs < 0) {
     throw new Error("invalid TOTP timestamp");
   }
-  const counter = BigInt(
-    Math.floor(timestampMs / 1_000 / configuration.period),
-  );
+  const counter = BigInt(totpCounter(configuration.period, timestampMs));
   const key = await globalThis.crypto.subtle.importKey(
     "raw",
     configuration.secret,

@@ -1,3 +1,4 @@
+import { sha256Text } from "./textHash";
 import { invoke } from "@tauri-apps/api/core";
 import { nodeEmbeddingText } from "./embeddingService";
 import { embeddingSettingsFingerprint, type EmbeddingSettings } from "./embeddingSettings";
@@ -119,17 +120,6 @@ export function parseCachedSmartReferenceResult(
   return result as CachedSmartReferenceResult;
 }
 
-function bytesToHex(bytes: ArrayBuffer): string {
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
-}
-
-async function sha256(value: string): Promise<string> {
-  const bytes = new TextEncoder().encode(value);
-  return bytesToHex(await globalThis.crypto.subtle.digest("SHA-256", bytes));
-}
-
 export function smartReferenceResultSettingsFingerprint(
   embeddingSettings: EmbeddingSettings,
   llmSettings: LlmSettings,
@@ -155,7 +145,7 @@ export async function smartReferenceSourceFingerprint(
   const source = workspace.nodes.find((node) => node.id === sourceNodeId);
   return source === undefined
     ? null
-    : sha256(
+    : sha256Text(
         JSON.stringify([
           resultAlgorithmVersion,
           sourceNodeId,
@@ -215,7 +205,7 @@ export async function smartReferenceResultCacheKey(
         ? leftTarget.localeCompare(rightTarget)
         : leftSource.localeCompare(rightSource),
     );
-  return sha256(
+  return sha256Text(
     JSON.stringify([
       resultAlgorithmVersion,
       smartReferenceResultSettingsFingerprint(embeddingSettings, llmSettings),

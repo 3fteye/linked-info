@@ -309,6 +309,30 @@ describe("embedding analysis", () => {
     });
   });
 
+  it("never falls back to a model when an invalidated cache read rejects", async () => {
+    const { cache } = persistentCache();
+    let calls = 0;
+    const analyzer = new EmbeddingAnalyzer({
+      ...gateway,
+      async embedLocal(_model, inputs) {
+        calls += 1;
+        return inputs.map(vectorFor);
+      },
+    }, cache);
+    cache.read = async () => {
+      analyzer.clearCache();
+      throw new Error("cache unavailable");
+    };
+    await expect(analyzer.analyze(
+      "source",
+      [node("source", "OpenAI", null), node("target", "Other", null)],
+      [],
+      { ...defaultEmbeddingSettings, provider: "local" },
+      "",
+    )).rejects.toMatchObject({ reason: "cancelled" });
+    expect(calls).toBe(0);
+  });
+
   it("drops an in-flight analysis after its cache generation is invalidated", async () => {
     let releaseEmbedding!: () => void;
     const embeddingGate = new Promise<void>((resolve) => {

@@ -4,6 +4,7 @@ import {
   type WorkspaceLoadResult,
   type WorkspacePersistence,
   type WorkspaceStorageSlot,
+  type WorkspaceSwapResult,
 } from "./workspaceStore";
 
 export interface WorkspaceFileBridge {
@@ -44,8 +45,7 @@ export function createTauriWorkspacePersistence(
 ): ManagedWorkspacePersistence {
   let writeTail: Promise<void> = Promise.resolve();
   let writeGeneration = 0;
-  let writesQuarantined = false;
-  let exclusiveInProgress = false;
+  let phase: "idle" | "swap" | "exclusive" | "reloadRequired" = "idle";
   let disposed = false;
 
   function assertActive() {
@@ -54,12 +54,31 @@ export function createTauriWorkspacePersistence(
     }
   }
 
+  // Reserve both slots synchronously, before awaiting outstanding saves.
+  // Only an authoritative primary read can release a committed quarantine.
+  function assertTransactionAvailable() {
+    assertActive();
+    if (phase === "reloadRequired") {
+      throw new Error("workspace_persistence_reload_required");
+    }
+    if (phase !== "idle") {
+      throw new Error("workspace_persistence_transaction_in_progress");
+    }
+  }
+
+  function assertReadable() {
+    assertActive();
+    if (phase === "exclusive" || phase === "swap") {
+      throw new Error("workspace_persistence_transaction_in_progress");
+    }
+  }
+
   function enqueueWrite(
     slot: WorkspaceStorageSlot,
     contents: string,
   ): Promise<void> {
     assertActive();
-    if (writesQuarantined) {
+    if (phase === "exclusive" || phase === "reloadRequired") {
       return Promise.reject(new Error("workspace_persistence_reload_required"));
     }
     const generation = writeGeneration;
@@ -68,7 +87,7 @@ export function createTauriWorkspacePersistence(
       .catch(() => undefined)
       .then(() => {
         assertActive();
-        if (writesQuarantined) {
+        if (phase === "reloadRequired") {
           throw new Error("workspace_persistence_reload_required");
         }
         if (generation !== writeGeneration) {
@@ -87,24 +106,21 @@ export function createTauriWorkspacePersistence(
   }
 
   async function loadSlot(slot: WorkspaceStorageSlot): Promise<WorkspaceLoadResult> {
-    assertActive();
-    if (exclusiveInProgress) {
-      throw new Error("workspace_persistence_transaction_in_progress");
-    }
+    assertReadable();
     const generation = writeGeneration;
     const contents = await bridge.read(slot);
-    assertActive();
+    assertReadable();
     if (generation !== writeGeneration) {
       throw new Error("workspace_persistence_stale_operation");
     }
     if (contents !== null) {
       const loaded = parseStoredWorkspaceText(contents);
-      if (slot === "primary" && loaded.status === "ready" && writesQuarantined) {
+      if (slot === "primary" && loaded.status === "ready" && phase === "reloadRequired") {
         // A successful Rust primary read first completes any pending recovery
         // transaction. A remounted App can persist again only after that
         // authoritative read has succeeded.
         writeGeneration += 1;
-        writesQuarantined = false;
+        phase = "idle";
       }
       return loaded;
     }
@@ -127,44 +143,42 @@ export function createTauriWorkspacePersistence(
     legacy.remove(slot);
   }
 
-  async function swapWithRecovery() {
-    assertActive();
+  async function swapWithRecovery(): Promise<WorkspaceSwapResult> {
+    assertTransactionAvailable();
     const swapCaptured = bridge.captureSwap?.() ?? bridge.swap.bind(bridge);
-    await writeTail.catch(() => undefined);
-    assertActive();
-    writeGeneration += 1;
-    const swap = swapCaptured().then((result) => {
-      const safeResult = disposed && result.status === "committed"
-        ? { status: "committedLocked" } as const
-        : result;
+    phase = "swap";
+    // Join the queue before yielding. Later saves stay behind this swap and
+    // remain valid only if the native operation rejects before committing.
+    const swap = writeTail.catch(() => undefined).then(async (): Promise<WorkspaceSwapResult> => {
+      assertActive();
+      const result = await swapCaptured();
       writeGeneration += 1;
-      if (safeResult.status !== "committed") {
-        writesQuarantined = true;
+      phase = "reloadRequired";
+      if (disposed || result.status !== "committed") {
+        return { status: "reloadRequired" };
       }
-      return safeResult;
+      try {
+        const parsed = parseStoredWorkspaceText(result.contents);
+        if (parsed.status !== "ready") {
+          return { status: "reloadRequired" };
+        }
+        legacy.remove("primary");
+        legacy.remove("recovery");
+        phase = "idle";
+        return { status: "committed", workspace: parsed.workspace };
+      } catch {
+        // The native swap has already committed. A local conversion or cleanup
+        // failure must not re-enable writes from the pre-swap document.
+        return { status: "reloadRequired" };
+      }
     });
     writeTail = swap.then(
       () => undefined,
-      () => undefined,
+      () => {
+        if (phase === "swap") phase = "idle";
+      },
     );
-    const result = await swap;
-    if (disposed || result.status !== "committed") {
-      writesQuarantined = true;
-      return { status: "reloadRequired" } as const;
-    }
-    const parsed = parseStoredWorkspaceText(result.contents);
-    if (parsed.status !== "ready") {
-      writesQuarantined = true;
-      return { status: "reloadRequired" } as const;
-    }
-    try {
-      legacy.remove("primary");
-      legacy.remove("recovery");
-    } catch {
-      writesQuarantined = true;
-      return { status: "reloadRequired" } as const;
-    }
-    return { status: "committed", workspace: parsed.workspace } as const;
+    return swap;
   }
 
   return {
@@ -182,38 +196,27 @@ export function createTauriWorkspacePersistence(
       return saveSlot("recovery", workspace);
     },
     async runExclusiveTransaction(transaction) {
-      assertActive();
-      if (writesQuarantined) {
-        throw new Error("workspace_persistence_transaction_in_progress");
-      }
-      await writeTail.catch(() => undefined);
-      assertActive();
-      // Two callers can both start while the same write tail is pending. The
-      // second caller must re-check after the await; otherwise its pre-commit
-      // failure could clear the first transaction's quarantine.
-      if (writesQuarantined) {
-        throw new Error("workspace_persistence_transaction_in_progress");
-      }
-      writeGeneration += 1;
-      writesQuarantined = true;
-      exclusiveInProgress = true;
+      assertTransactionAvailable();
+      phase = "exclusive";
       try {
+        await writeTail.catch(() => undefined);
+        assertActive();
+        writeGeneration += 1;
         const result = await transaction();
         // A completed durable transaction is not a pre-commit rejection just
         // because its owner unmounted while the response was in flight.
         if (!hasDurableResult(result)) {
           assertActive();
         }
+        phase = "reloadRequired";
         return result;
       } catch (error) {
         // The transaction contract only rejects before its durable commit
         // point. A structured committed/recovery-required result keeps the
         // quarantine active until an authoritative Rust read succeeds.
         writeGeneration += 1;
-        writesQuarantined = false;
+        phase = "idle";
         throw error;
-      } finally {
-        exclusiveInProgress = false;
       }
     },
     save(workspace) {

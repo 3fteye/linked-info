@@ -54,6 +54,13 @@ describe("TOTP", () => {
     });
   });
 
+  it("derives six digits from the grouped 32-character RFC key without losing leading zeros", async () => {
+    const directive = parseTotpDirectiveLine("TOTP: gezd gnbv gy3t qojq gezd gnbv gy3t qojq");
+    if (!directive?.valid) throw new Error("invalid test fixture");
+    await expect(generateTotp(directive.configuration, 59_000)).resolves.toBe("287082");
+    await expect(generateTotp(directive.configuration, 1_234_567_890_000)).resolves.toBe("005924");
+  });
+
   it("matches the RFC 6238 SHA-1, SHA-256, and SHA-512 vectors", async () => {
     await expect(
       generateTotp(
