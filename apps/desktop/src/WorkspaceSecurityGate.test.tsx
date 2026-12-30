@@ -448,6 +448,67 @@ describe("WorkspaceSecurityGate", () => {
     );
   });
 
+  it("uses an app PIN without Hello and still accepts the primary unlock paths", async () => {
+    const listener = { current: null as ((reason: string) => void) | null };
+    const api = security(listener);
+    vi.mocked(api.inspect).mockResolvedValue({ ...locked, systemUnlockEnabled: true, systemUnlockAvailable: true });
+    vi.mocked(api.unlockWithSystem).mockRejectedValue("system_unlock_verification_unavailable");
+    const pin = {
+      inspect: vi.fn(async () => "enabled" as const),
+      unlock: vi.fn(async (_value: string) => unlocked).mockRejectedValueOnce("workspace_pin_incorrect"),
+      configure: vi.fn(),
+    };
+    await act(async () => {
+      root.render(
+        <WorkspaceSecurityGate security={{ ...api, pin }}>
+          {() => <div data-testid="unlocked-by-pin" />}
+        </WorkspaceSecurityGate>,
+      );
+    });
+    const input = container.querySelector<HTMLInputElement>("#workspace-unlock-pin")!;
+    const submit = () => act(async () => {
+      input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".security-system-unlock button")!.click(); });
+    expect(container.textContent).toContain("Windows Hello is unavailable");
+    input.value = "000001";
+    await submit();
+    expect(input.value).toBe("");
+    expect(container.textContent).toContain("Incorrect PIN");
+    expect(container.querySelector("#workspace-unlock-password")).not.toBeNull();
+    input.value = "001234";
+    await submit();
+    expect(pin.unlock).toHaveBeenLastCalledWith("001234");
+    expect(api.unlockWithSystem).toHaveBeenCalledTimes(1);
+    expect(api.unlock).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="unlocked-by-pin"]')).not.toBeNull();
+  });
+
+  it("keeps the master password accessible after PIN lockout and clears PIN on session loss", async () => {
+    const listener = { current: null as ((reason: string) => void) | null };
+    const api = security(listener);
+    vi.mocked(api.inspect).mockResolvedValue(locked);
+    const pin = {
+      inspect: vi.fn(async () => "enabled" as const),
+      unlock: vi.fn().mockRejectedValue("workspace_pin_blocked"),
+      configure: vi.fn(),
+    };
+    await act(async () => {
+      root.render(<WorkspaceSecurityGate security={{ ...api, pin }}>{() => null}</WorkspaceSecurityGate>);
+    });
+    container.querySelector<HTMLInputElement>("#workspace-unlock-pin")!.value = "000011";
+    await act(async () => { listener.current?.("windows_session_lock"); });
+    const input = container.querySelector<HTMLInputElement>("#workspace-unlock-pin")!;
+    expect(input.value).toBe("");
+    input.value = "000022";
+    await act(async () => {
+      input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector("#workspace-unlock-pin")).toBeNull();
+    expect(container.textContent).toContain("PIN unlock is paused");
+    expect(container.querySelector("#workspace-unlock-password")).not.toBeNull();
+  });
+
   it("discards an unlock result superseded by a newer lock event", async () => {
     const listenerRef = { current: null as ((reason: string) => void) | null };
     const workspaceSecurity = security(listenerRef);

@@ -1126,6 +1126,9 @@ mod tests {
         for command in [
             "read_workspace_file",
             "write_workspace_file",
+            "unlock_workspace_with_pin",
+            "configure_workspace_pin",
+            "inspect_workspace_pin",
             "unlock_workspace",
             "encrypt_workspace_export",
             "copy_secret_to_clipboard",

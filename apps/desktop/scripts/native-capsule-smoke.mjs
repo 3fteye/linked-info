@@ -367,7 +367,7 @@ async function run() {
   async function unlock(main, password) {
     await focus(main, "main");
     await main.locator("#workspace-unlock-password").fill(password);
-    await main.locator(".security-unlock-form button[type=submit]").click();
+    await main.locator(".security-unlock-form:has(#workspace-unlock-password) button[type=submit]").click();
     await main.locator("#workspace-unlock-password").waitFor({ state: "detached", timeout: 45_000 });
     return readyContext(main);
   }
@@ -517,6 +517,35 @@ async function run() {
         security.locked === false && security.systemUnlockEnabled === false, "native_capsule_encryption_owner_not_renewed");
       requireCondition((await snapshot(main)).captureCount === 1, "native_capsule_encryption_changed_workspace");
       return { encrypted: true, systemQuickUnlockEnabled: false };
+    });
+    await step("app-pin-unlocks-without-hello-and-can-be-removed", async () => {
+      const previous = await readyContext(main);
+      const syntheticPin = "00123456";
+      async function managePin(enable) {
+        await main.getByTestId("settings-navigation").click();
+        await main.getByTestId("settings-tab-dataSecurity").click();
+        await main.getByTestId(enable ? "pin-set" : "pin-disable").click();
+        await main.locator("#pin-password").fill(syntheticPassword);
+        if (enable) {
+          await main.locator("#new-pin").fill(syntheticPin);
+          await main.locator("#confirm-pin").fill(syntheticPin);
+        }
+        await main.locator(".security-dialog-form button[type=submit]").click();
+        await main.locator("#pin-password").waitFor({ state: "detached", timeout: 45_000 });
+        requireCondition(await invoke(main, "inspect_workspace_pin") === (enable ? "enabled" : "disabled"),
+          "native_pin_credential_state_incorrect");
+      }
+      await managePin(true);
+      await invoke(main, "lock_workspace");
+      await main.locator("#workspace-unlock-pin").fill(syntheticPin);
+      await main.getByTestId("pin-unlock").locator("button[type=submit]").click();
+      await main.locator("#workspace-unlock-password").waitFor({ state: "detached", timeout: 45_000 });
+      const current = await readyContext(main);
+      const security = await invoke(main, "inspect_workspace_security");
+      requireCondition(current.ownerId !== previous.ownerId && security.encrypted && !security.locked &&
+        !security.systemUnlockEnabled && (await snapshot(main)).captureCount === 1, "native_pin_unlock_failed");
+      await managePin(false);
+      return { ownerRenewed: true, systemUnlockRequired: false, pinRemoved: true };
     });
     await step("pending-main-snapshot-survives-lock", async () => {
       const context = await readyContext(main);

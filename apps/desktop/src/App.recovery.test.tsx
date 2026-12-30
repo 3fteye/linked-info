@@ -889,6 +889,44 @@ describe("App recovery transaction boundary", () => {
     },
   );
 
+  it("requires matching PINs and a separate master password grant for each PIN change", async () => {
+    const status = encryptedStatus();
+    const authorize = vi.fn(async () => "single-use");
+    const configure = vi.fn().mockResolvedValueOnce("enabled").mockResolvedValueOnce("disabled");
+    await renderApp({
+      persistence: memoryPersistence(workspace(currentNodeId, "Synthetic PIN workspace")),
+      status,
+      updateStatus: vi.fn(),
+      security: {
+        ...encryptedSecurity(status),
+        authorizeSensitiveOperation: authorize,
+        pin: { inspect: async () => "disabled", unlock: vi.fn(), configure },
+      },
+    });
+    await openDataSecuritySettings();
+    await click("pin-set");
+    const input = (id: string) => document.querySelector<HTMLInputElement>("#" + id)!;
+    const submit = () => act(async () => {
+      input("pin-password").form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    input("pin-password").value = "synthetic master phrase";
+    input("new-pin").value = "001234";
+    input("confirm-pin").value = "001235";
+    await submit();
+    expect(authorize).not.toHaveBeenCalled();
+    input("confirm-pin").value = "001234";
+    await submit();
+    expect(authorize).toHaveBeenCalledWith("pinChange", { method: "password", password: "synthetic master phrase" });
+    expect(configure).toHaveBeenCalledWith("single-use", { action: "set", pin: "001234" });
+    await click("pin-disable");
+    expect(input("pin-password").value).toBe("");
+    input("pin-password").value = "synthetic master phrase";
+    await submit();
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(configure).toHaveBeenLastCalledWith("single-use", { action: "disable" });
+    expect(document.querySelector('[data-testid="pin-disable"]')).toBeNull();
+  });
+
   it("keeps the original workspace editable after the encryption password blocklist rejects a password", async () => {
     const initial = workspace(currentNodeId, "Original plaintext workspace");
     const runtime = capsuleRuntime(initial);

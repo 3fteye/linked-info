@@ -1,4 +1,5 @@
 mod document;
+pub(crate) mod pin;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
@@ -180,6 +181,8 @@ struct VaultMetadata {
     migrated_slots: Vec<WorkspaceFileSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     system_unlock: Option<SystemUnlockEnvelope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin_slot: Option<String>,
     #[serde(default = "default_idle_timeout_minutes")]
     idle_timeout_minutes: Option<u32>,
 }
@@ -323,6 +326,7 @@ pub enum SensitiveOperation {
     ClearRecoveryData,
     DestroyWorkspace,
     ExportWorkspace,
+    PinChange,
     RotateDataKey,
     SystemUnlockChange,
 }
@@ -1694,6 +1698,7 @@ pub async fn unlock_workspace(
             .ok_or_else(|| "workspace_vault_not_configured".to_owned())?;
         let data_key = unwrap_data_key(&metadata, &password)?;
         verify_encrypted_store(&store, &metadata, &data_key)?;
+        pin::after_password_unlock(&store, &metadata);
         let system_unlock_enabled =
             system_unlock_enabled(Some(&metadata), provider_for_unlock.as_ref());
         Ok::<([u8; DATA_KEY_BYTES], bool, Option<u32>), String>((
@@ -1989,6 +1994,12 @@ pub async fn authorize_sensitive_operation(
     let operation_lock = Arc::clone(&state.operation_lock);
     let provider = system_unlock_state.provider();
 
+    if operation == SensitiveOperation::PinChange
+        && !matches!(&authentication, SensitiveAuthentication::Password { .. })
+    {
+        return Err("workspace_vault_reauthentication_required".to_owned());
+    }
+
     let verified_data_key = match authentication {
         SensitiveAuthentication::Password { password } => {
             state.check_password_attempt_allowed()?;
@@ -2268,6 +2279,9 @@ pub async fn destroy_workspace(
         ensure_lock_save_idle(&lock_save_state)?;
         recover_pending_migration(&store)?;
         let metadata = store.read_vault_metadata()?;
+        if let Some(current) = metadata.as_ref() {
+            pin::remove_local(&store, current)?;
+        }
         if let Some(credential) = metadata.and_then(|metadata| metadata.system_unlock)
             && credential.provider == provider.provider_id()
         {
@@ -3390,6 +3404,7 @@ fn create_vault_metadata(
         wrapped_data_key,
         migrated_slots,
         system_unlock: None,
+        pin_slot: None,
         idle_timeout_minutes: default_idle_timeout_minutes(),
     })
 }
@@ -3400,6 +3415,7 @@ fn rewrap_vault_metadata(
     data_key: &[u8; DATA_KEY_BYTES],
 ) -> Result<VaultMetadata, String> {
     let mut metadata = create_vault_metadata(password, data_key, previous.migrated_slots)?;
+    metadata.pin_slot = previous.pin_slot;
     metadata.system_unlock = previous.system_unlock;
     metadata.idle_timeout_minutes = previous.idle_timeout_minutes;
     Ok(metadata)
@@ -3495,6 +3511,11 @@ fn parse_vault_metadata(contents: &str) -> Result<VaultMetadata, String> {
             != DATA_KEY_BYTES + 16
     {
         return Err("workspace_vault_invalid_wrapped_key".to_owned());
+    }
+    if let Some(slot) = &metadata.pin_slot
+        && !uuid::Uuid::parse_str(slot).is_ok_and(|id| id.to_string() == *slot)
+    {
+        return Err("workspace_vault_invalid_pin_slot".to_owned());
     }
     if metadata.migrated_slots.len() > 2
         || metadata
@@ -3786,6 +3807,7 @@ fn install_prepared_workspace_restore(
         wrapped_data_key: prepared.envelope.wrapped_data_key,
         migrated_slots,
         system_unlock: None,
+        pin_slot: None,
         idle_timeout_minutes: default_idle_timeout_minutes(),
     };
     let serialized = serde_json::to_vec(&metadata).map_err(|error| error.to_string())?;
@@ -4417,6 +4439,8 @@ fn prepare_data_key_rotation(
         let serialized = serde_json::to_vec(&next_metadata).map_err(|error| error.to_string())?;
         write_atomically(&store.data_key_rotation_vault_path(), &serialized)
             .map_err(|error| error.to_string())?;
+        // Never carry a PIN-wrapped copy of the retired key into a new generation.
+        pin::remove_local(store, &previous_metadata)?;
         manifest.phase = DataKeyRotationPhase::Ready;
         write_data_key_rotation_manifest(store, &manifest)
     })();
@@ -4539,6 +4563,7 @@ fn open_encrypted_export(
         wrapped_data_key: envelope.wrapped_data_key.clone(),
         migrated_slots: Vec::new(),
         system_unlock: None,
+        pin_slot: None,
         idle_timeout_minutes: None,
     };
     let data_key = unwrap_data_key(&metadata, password)?;
