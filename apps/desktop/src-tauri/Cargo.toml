@@ -27,7 +27,7 @@ linked-info-extension-host-protocol = { path = "../../../crates/extension-host-p
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json.workspace = true
 fastembed = { version = "5.17.4", default-features = false, features = ["hf-hub-rustls-tls", "ort-download-binaries-rustls-tls"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 hf-hub = { version = "0.5.0", default-features = false }
@@ -42,7 +42,7 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sy
 quick-xml = { version = "0.41.0", features = ["serialize"] }
 zeroize = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "time"] }
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 semver = "1"
 

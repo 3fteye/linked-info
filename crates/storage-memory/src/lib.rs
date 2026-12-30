@@ -7,10 +7,6 @@ use linked_info_domain::{Node, NodeId, Reference};
 use linked_info_storage_port::GraphStore;
 use thiserror::Error;
 
-fn sort_nodes(nodes: &mut [Node]) {
-    nodes.sort_by_cached_key(|node| (node.normalized_name(), node.id()));
-}
-
 #[derive(Debug, Default)]
 struct MemoryGraphState {
     nodes: HashMap<NodeId, Node>,
@@ -36,8 +32,7 @@ impl GraphStore for MemoryGraphStore {
 
     async fn list_nodes(&self, offset: u32, limit: u32) -> Result<Vec<Node>, Self::Error> {
         let state = self.state.read().expect("memory store lock poisoned");
-        let mut nodes: Vec<_> = state.nodes.values().cloned().collect();
-        sort_nodes(&mut nodes);
+        let nodes = state.nodes.values().cloned().collect();
         Ok(paginate(nodes, offset, limit))
     }
 
@@ -51,7 +46,6 @@ impl GraphStore for MemoryGraphStore {
         let state = self.state.read().expect("memory store lock poisoned");
         let mut nodes: Vec<_> = state.nodes.values().cloned().collect();
         nodes.retain(|node| node.normalized_name().unwrap_or_default().contains(&query));
-        sort_nodes(&mut nodes);
         Ok(paginate(nodes, offset, limit))
     }
 
@@ -117,7 +111,7 @@ impl GraphStore for MemoryGraphStore {
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
         let state = self.state.read().expect("memory store lock poisoned");
-        let mut nodes: Vec<_> = state
+        let nodes: Vec<_> = state
             .references
             .iter()
             .filter(|reference| reference.target_node_id() == target_node_id)
@@ -129,7 +123,6 @@ impl GraphStore for MemoryGraphStore {
                     .ok_or(MemoryStoreError::NodeNotFound(reference.source_node_id()))
             })
             .collect::<Result<_, _>>()?;
-        sort_nodes(&mut nodes);
         Ok(paginate(nodes, offset, limit))
     }
 
@@ -140,7 +133,7 @@ impl GraphStore for MemoryGraphStore {
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
         let state = self.state.read().expect("memory store lock poisoned");
-        let mut nodes: Vec<_> = state
+        let nodes: Vec<_> = state
             .references
             .iter()
             .filter(|reference| reference.source_node_id() == source_node_id)
@@ -152,7 +145,6 @@ impl GraphStore for MemoryGraphStore {
                     .ok_or(MemoryStoreError::NodeNotFound(reference.target_node_id()))
             })
             .collect::<Result<_, _>>()?;
-        sort_nodes(&mut nodes);
         Ok(paginate(nodes, offset, limit))
     }
 
@@ -163,7 +155,8 @@ impl GraphStore for MemoryGraphStore {
     }
 }
 
-fn paginate(nodes: Vec<Node>, offset: u32, limit: u32) -> Vec<Node> {
+fn paginate(mut nodes: Vec<Node>, offset: u32, limit: u32) -> Vec<Node> {
+    nodes.sort_by_cached_key(|node| (node.normalized_name(), node.id()));
     nodes
         .into_iter()
         .skip(offset as usize)

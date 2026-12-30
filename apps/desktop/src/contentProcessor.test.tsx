@@ -1,20 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   ContentProcessorRegistry,
-  canvasContentPreview,
-  canvasExpandedCodeContentPreview,
   contentContainsSensitive,
   contentProcessorUsesCodePresentation,
   contentProcessorRegistry,
   markdownContentProcessor,
-  maximumCanvasContentPreviewCharacters,
-  maximumExpandedCodePreviewLines,
   textContentProcessor,
 } from "./contentProcessor";
 import {
   codeContentProcessorId,
   codePreviewLanguages,
 } from "./codePreviewLanguages";
+import {
+  canvasContentPreview,
+  canvasExpandedCodeContentPreview,
+  maximumCanvasContentPreviewCharacters,
+  maximumExpandedCodePreviewLines,
+  restoreNodePreview,
+} from "./nodePreview";
 import { builtInJsonInspectorProcessorId } from "./builtinJsonInspector";
 
 describe("content processor registry", () => {
@@ -92,6 +95,19 @@ describe("content processor registry", () => {
 
     expect(canvasContentPreview(content)).not.toContain("synthetic-secret");
     expect(contentContainsSensitive(content)).toBe(true);
+  });
+
+  it("masks before trimming a long read-only preview and keeps the original intact", () => {
+    const content = '[[li:secret note="Login"]]' + "private".repeat(120) + "[[/li]] visible";
+    const node = { id: "synthetic", name: null, content };
+    const preview = restoreNodePreview(node);
+    expect(preview).toContain("Login");
+    expect(preview).toContain("visible");
+    expect(preview).not.toContain("private");
+    expect(node.content).toBe(content);
+    expect(restoreNodePreview({ ...node, content: "a".repeat(800) })).toHaveLength(
+      maximumCanvasContentPreviewCharacters,
+    );
   });
 
   it("bounds expanded code previews by both characters and lines", () => {

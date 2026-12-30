@@ -13,6 +13,9 @@ import * as recoveryOperation from "./workspaceRecoveryOperation";
 import * as replacementOperation from "./workspaceReplacementOperation";
 
 const canvasHarness = vi.hoisted(() => ({
+  place: null as null | ((point: { x: number; y: number }) => void),
+  canPaste: false,
+  capture: null as null | ((ids: string[], mode: "copy" | "cut") => void),
   editName: null as null | ((name: string) => void),
   editContent: null as null | ((content: string) => void),
   removeNodes: null as null | ((nodeIds: string[]) => void),
@@ -29,6 +32,9 @@ const workspaceFileHarness = vi.hoisted(() => ({
 vi.mock("./GraphCanvas", () => ({
   default: (props: {
     nodes: Array<{ id: string; name: string | null }>;
+    pointSelection: { onSelect: (point: { x: number; y: number }) => void } | null;
+    canPasteNodes: boolean;
+    onCaptureNodes: (ids: string[], mode: "copy" | "cut") => void;
     onDeleteNodes: (nodeIds: string[]) => void;
     onNodeNameChange: (nodeId: string, name: string) => void;
     onNodeContentChange: (nodeId: string, content: string) => void;
@@ -48,6 +54,9 @@ vi.mock("./GraphCanvas", () => ({
         props.onNodeContentChange(first.id, content);
       }
     };
+    canvasHarness.place = props.pointSelection?.onSelect ?? null;
+    canvasHarness.canPaste = props.canPasteNodes;
+    canvasHarness.capture = props.onCaptureNodes;
     canvasHarness.removeNodes = props.onDeleteNodes;
     canvasHarness.undo = props.onUndo;
     canvasHarness.redo = props.onRedo;
@@ -70,14 +79,21 @@ vi.mock("./WorkspaceRestorePreview", () => ({
   ),
 }));
 
+vi.mock("./documentImportBridge", () => ({
+  importTextDocument: vi.fn(),
+  importDocumentDraft: vi.fn(),
+}));
+
 vi.mock("./workspaceFileBridge", () => ({
   exportWorkspaceFile: async () => true,
   importWorkspaceFile: async () => workspaceFileHarness.imported,
 }));
 
+import { importDocumentDraft, importTextDocument } from "./documentImportBridge";
 import App from "./App";
 import i18n from "./i18n";
-import { parseStoredWorkspaceText } from "./workspaceStore";
+import { parseStoredWorkspaceText, serializeStoredWorkspace } from "./workspaceStore";
+import { createTauriWorkspacePersistence } from "./workspaceTauriPersistence";
 import { unavailableEmbeddingGateway, unavailableLocalEmbeddingRuntime } from "./embeddingBridge";
 import { unavailableEmbeddingVectorCache } from "./embeddingCache";
 import { localEmbeddingSettingsStore } from "./embeddingSettings";
@@ -468,6 +484,9 @@ describe("App recovery transaction boundary", () => {
       }
     ).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
+    canvasHarness.place = null;
+    canvasHarness.canPaste = false;
+    canvasHarness.capture = null;
     canvasHarness.editName = null;
     canvasHarness.editContent = null;
     canvasHarness.removeNodes = null;
@@ -490,6 +509,156 @@ describe("App recovery transaction boundary", () => {
       container.remove();
       vi.restoreAllMocks();
     }
+  });
+
+  it("ignores a late file selection after closing and reopening document import", async () => {
+    const file = deferred<{ name: string; text: string }>();
+    vi.mocked(importTextDocument).mockReturnValueOnce(file.promise);
+    await renderApp({
+      persistence: memoryPersistence(workspace(currentNodeId, "Current")),
+      security: unavailableWorkspaceSecurity,
+      updateStatus: () => {},
+    });
+    await click("document-import-open");
+    const choose = container.querySelector<HTMLButtonElement>(".document-import-file-actions button")!;
+    await act(async () => choose.click());
+    const close = container.querySelector<HTMLButtonElement>(".document-import-heading button")!;
+    await act(async () => close.click());
+    await click("document-import-open");
+    await act(async () => { file.resolve({ name: "old.txt", text: "Previous session" }); });
+    expect(container.querySelector<HTMLInputElement>(".document-import-input input")?.value).toBe("");
+    expect(container.querySelector<HTMLTextAreaElement>(".document-import-input textarea")?.value).toBe("");
+  });
+
+  async function previewSyntheticDocument() {
+    vi.mocked(importDocumentDraft).mockResolvedValueOnce({
+      name: "draft.json",
+      text: JSON.stringify({
+        schemaVersion: 1,
+        kind: "linked-info-document-import-draft",
+        sourceName: "input.txt",
+        sourceText: "Example source",
+        responses: [{ nodes: [{ name: "Imported", content: "Body", referenceNames: [] }] }],
+      }),
+    });
+    await click("document-import-open");
+    const load = container.querySelector<HTMLButtonElement>(".document-import-file-actions button:last-child")!;
+    await act(async () => load.click());
+    await waitUntil(() => container.querySelector(".document-import-draft") !== null);
+    await click("document-import-choose-placement");
+    await act(async () => { canvasHarness.place?.({ x: 300, y: 200 }); });
+    const preview = container.querySelector<HTMLButtonElement>(".document-import-actions .primary-button")!;
+    await act(async () => preview.click());
+    await find("workspace-restore-confirm");
+  }
+
+  it("retains the draft on a failed import save and publishes a retry as one undo step", async () => {
+    const initial = workspace(currentNodeId, "Current");
+    const persistence = memoryPersistence(initial);
+    const save = persistence.save;
+    let fail = true;
+    persistence.save = async (next) => {
+      if (fail && next.nodes.length > 1) throw new Error("storage unavailable");
+      await save(next);
+    };
+    await renderApp({ persistence, security: unavailableWorkspaceSecurity, updateStatus: () => {} });
+    await previewSyntheticDocument();
+    await click("workspace-restore-confirm");
+    expect(container.querySelector(".document-import-error")).not.toBeNull();
+    expect(container.querySelector(".document-import-draft")).not.toBeNull();
+    expect(canvasHarness.canUndo).toBe(false);
+    expect(await persistence.load()).toEqual({ status: "ready", workspace: initial });
+    fail = false;
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".document-import-actions .primary-button")!.click();
+    });
+    await click("workspace-restore-confirm");
+    await find("mock-canvas");
+    expect(canvasHarness.canUndo).toBe(true);
+    const saved = await persistence.load();
+    expect(saved.status === "ready" && saved.workspace.nodes.length).toBe(3);
+    await act(async () => { canvasHarness.undo?.(); });
+    expect(canvasHarness.canUndo).toBe(false);
+    expect(await persistence.load()).toMatchObject({ workspace: { nodes: initial.nodes, references: [] } });
+  });
+
+  it.each(["changed", "unreadable"] as const)(
+    "blocks stale edits and close writes after a post-write import failure with a %s primary",
+    async (outcome) => {
+      let primary = serializeStoredWorkspace(workspace(currentNodeId, "Current"));
+      let imported = false;
+      const write = vi.fn(async (_slot: string, contents: string) => {
+        primary = contents;
+        const stored = parseStoredWorkspaceText(contents);
+        imported = stored.status === "ready" && stored.workspace.nodes.length > 1;
+      });
+      const persistence = createTauriWorkspacePersistence({
+        async read(slot) {
+          if (slot === "recovery") return null;
+          if (imported && outcome === "unreadable") throw new Error("synthetic read failed");
+          return primary;
+        },
+        async swap() { throw new Error("unexpected swap"); },
+        write,
+      }, {
+        load: () => ({ status: "missing" }),
+        remove() {
+          if (imported) throw new Error("synthetic post-write cleanup failed");
+        },
+      });
+      let closeFlush!: () => Promise<void>;
+      await renderApp({
+        persistence,
+        lifecycle: { async registerCloseFlush(flush) { closeFlush = flush; return () => {}; } },
+        security: unavailableWorkspaceSecurity,
+        updateStatus: vi.fn(),
+      });
+      await previewSyntheticDocument();
+      const staleEdit = canvasHarness.editName;
+      await click("workspace-restore-confirm");
+      await waitUntil(() => container.querySelector("#storage-recovery-title") !== null);
+      expect(container.querySelector('[data-testid="mock-canvas"]')).toBeNull();
+      const saved = write.mock.calls.length;
+      await act(async () => {
+        staleEdit?.("Stale");
+        await closeFlush();
+        root.render(<></>);
+      });
+      expect(write.mock.calls).toHaveLength(saved);
+      const stored = parseStoredWorkspaceText(primary);
+      expect(stored.status === "ready" && stored.workspace.nodes.length).toBe(3);
+    },
+  );
+
+  it("requires a fresh document preview after a workspace edit", async () => {
+    const persistence = memoryPersistence(workspace(currentNodeId, "Current"));
+    await renderApp({ persistence, security: unavailableWorkspaceSecurity, updateStatus: () => {} });
+    await previewSyntheticDocument();
+    await act(async () => { canvasHarness.editName?.("Updated while previewing"); });
+    await click("workspace-restore-confirm");
+    expect(container.querySelector(".document-import-error")).not.toBeNull();
+    expect(container.querySelector(".document-import-draft")).not.toBeNull();
+    expect((await find("mock-canvas")).textContent).toBe("Updated while previewing");
+    expect(canvasHarness.canUndo).toBe(false);
+  });
+
+  it("masks marked content in unnamed filter options before shortening the label", async () => {
+    const initial = workspace(currentNodeId, "Temporary");
+    initial.nodes[0] = {
+      id: currentNodeId,
+      name: null,
+      content: '[[li:secret]]private-value[[/li]] public\nTOTP: masked-value',
+    };
+    await renderApp({
+      persistence: memoryPersistence(initial),
+      security: unavailableWorkspaceSecurity,
+      updateStatus: () => {},
+    });
+    await find("mock-canvas");
+    const option = container.querySelector(`.reference-filter-picker option[value="${currentNodeId}"]`);
+    expect(option?.textContent).toContain("public");
+    expect(option?.textContent).not.toContain("private-value");
+    expect(option?.textContent).not.toContain("masked-value");
   });
 
   it("publishes a capsule note only after durable commit and treats the full record as one undo transaction", async () => {
@@ -1221,6 +1390,33 @@ describe("App recovery transaction boundary", () => {
     } finally {
       saveRelease.resolve(undefined);
     }
+  });
+
+  it("drops copied placements after replacement and disk undo even with reused IDs", async () => {
+    const original = workspace(currentNodeId, "Original");
+    const replacement = workspace(currentNodeId, "Replacement");
+    await renderApp({
+      persistence: {
+        ...memoryPersistence(original),
+        async loadRecovery() { return { status: "ready", workspace: replacement }; },
+        async swapWithRecovery() { return { status: "committed", workspace: original }; },
+      },
+      security: unavailableWorkspaceSecurity,
+      updateStatus: () => {},
+    });
+    await find("mock-canvas");
+    await act(async () => { canvasHarness.capture?.([currentNodeId], "cut"); });
+    expect(canvasHarness.canPaste).toBe(true);
+    await openDataSecuritySettings();
+    await click("restore-recovery-workspace");
+    await click("workspace-restore-confirm");
+    expect((await find("mock-canvas")).textContent).toBe("Replacement");
+    expect(canvasHarness.canPaste).toBe(false);
+    await act(async () => { canvasHarness.capture?.([currentNodeId], "copy"); });
+    expect(canvasHarness.canPaste).toBe(true);
+    await act(async () => { canvasHarness.undo?.(); });
+    expect((await find("mock-canvas")).textContent).toBe("Original");
+    expect(canvasHarness.canPaste).toBe(false);
   });
 
   it("blocks a real workspace edit while a disk undo swap is pending", async () => {

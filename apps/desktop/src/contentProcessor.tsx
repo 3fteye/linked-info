@@ -21,7 +21,7 @@ import {
   contentMarkerPresentationRegistry,
   missingContentMarkerPresentation,
 } from "./contentMarkerPresentation";
-import { contentMarkerRegistry } from "./contentMarker";
+import { canvasContentPreview } from "./nodePreview";
 import {
   maskedTotpLine,
   TotpContentLine,
@@ -182,10 +182,6 @@ export function contentProcessorExtensionId(
     : null;
 }
 
-export const maximumCanvasContentPreviewCharacters = 600;
-export const maximumExpandedCodePreviewCharacters = 20_000;
-export const maximumExpandedCodePreviewLines = 500;
-
 export interface ContentEnhancementLabels {
   code: {
     copy: string;
@@ -208,62 +204,6 @@ export type ManagedExtensionActionInvoker = (
   inputValue: string | null,
   baseRevision: number,
 ) => Promise<BuiltInExtensionActionHostResult>;
-
-function boundedCanvasContentPreview(
-  text: string | null,
-  maximumCharacters: number,
-): string | null {
-  if (text === null || text.length <= maximumCharacters) {
-    return text;
-  }
-  let preview = "";
-  for (const segment of contentMarkerRegistry.segment(text)) {
-    const source = segment.kind === "text" ? segment.text : segment.marker.raw;
-    const remaining = maximumCharacters - preview.length;
-    if (source.length <= remaining) {
-      preview += source;
-      continue;
-    }
-    if (
-      segment.kind === "marker" &&
-      segment.marker.definition?.excludeFromSemanticAnalysis === true
-    ) {
-      return `${preview}…`;
-    }
-    return `${preview}${source.slice(0, Math.max(0, remaining))}…`;
-  }
-  return `${preview.slice(0, maximumCharacters)}…`;
-}
-
-export function canvasContentPreview(text: string | null): string | null {
-  return boundedCanvasContentPreview(
-    text,
-    maximumCanvasContentPreviewCharacters,
-  );
-}
-
-export function canvasExpandedCodeContentPreview(
-  text: string | null,
-): string | null {
-  if (text === null) {
-    return null;
-  }
-  let maximumCharacters = Math.min(
-    text.length,
-    maximumExpandedCodePreviewCharacters,
-  );
-  let newlineCount = 0;
-  for (let index = 0; index < maximumCharacters; index += 1) {
-    if (text[index] === "\n") {
-      newlineCount += 1;
-      if (newlineCount >= maximumExpandedCodePreviewLines) {
-        maximumCharacters = index;
-        break;
-      }
-    }
-  }
-  return boundedCanvasContentPreview(text, maximumCharacters);
-}
 
 interface NodeContentHostProps {
   canvasPreviewEnabled?: boolean;

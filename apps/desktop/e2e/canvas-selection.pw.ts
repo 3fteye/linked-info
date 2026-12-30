@@ -2352,6 +2352,28 @@ test("preserved extension metadata can be cleared separately and undone", async 
     });
 });
 
+test("restore previews mask inline and legacy secrets on both sides", async ({ page }) => {
+  const current = {
+    ...gridNodes(1, 1)[0],
+    content: '[[li:secret note="Login"]]synthetic-password[[/li]]',
+  };
+  const recovery = {
+    ...current,
+    id: syntheticId(902),
+    name: "Recovered",
+    x: 460,
+    content: "Visible note\nTOTP: synthetic-key\n[[li:totp]]synthetic-payload[[/li]]",
+  };
+  await openSyntheticWorkspaceWithRecovery(page, [current], [recovery]);
+  await page.getByTestId("settings-navigation").click();
+  await page.getByTestId("settings-tab-dataSecurity").click();
+  await page.getByTestId("restore-recovery-workspace").click();
+  const preview = page.getByTestId("workspace-restore-preview");
+  await expect(preview).toContainText("Login");
+  await expect(preview).toContainText("Visible note");
+  await expect(preview).not.toContainText(/synthetic-(password|key|payload)/);
+});
+
 for (const finalState of ["restored", "undone", "redone"] as const) {
 test(`workspace replacement persists the ${finalState} state across reload`, async ({
   page,

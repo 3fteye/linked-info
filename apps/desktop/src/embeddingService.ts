@@ -1,3 +1,4 @@
+import { sha256Text } from "./textHash";
 import type { InformationNode, NodeReference } from "./workspaceStore";
 import { contentForSemanticAnalysis } from "./contentEnhancer";
 import {
@@ -89,16 +90,6 @@ const maximumEmbeddingBatchSize = 64;
 const maximumPersistentCacheBatchSize = 256;
 const maximumReferenceEvidenceNodes = 8;
 const referenceEvidenceTemperature = 0.05;
-const textEncoder = new TextEncoder();
-
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
-}
-
-export async function sha256Text(text: string): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", textEncoder.encode(text));
-  return bytesToHex(new Uint8Array(digest));
-}
 
 function memoryCacheKey(key: EmbeddingVectorCacheKey): string {
   return `${key.fingerprint}:${key.role}:${key.contentHash}`;
@@ -448,6 +439,7 @@ export class EmbeddingAnalyzer {
       persistentKey: persistentKeys[indexes[0]],
     }));
     for (let start = 0; start < uniqueMissing.length; start += maximumPersistentCacheBatchSize) {
+      this.ensureCacheGeneration(expectedGeneration);
       const batch = uniqueMissing.slice(start, start + maximumPersistentCacheBatchSize);
       let cachedVectors: Array<number[] | null> | null = null;
       try {
@@ -489,6 +481,9 @@ export class EmbeddingAnalyzer {
     );
     if (stillMissing.length > 0) {
       for (let start = 0; start < stillMissing.length; start += maximumEmbeddingBatchSize) {
+        // A cache read or write can reject after invalidation. Never start
+        // another model request on the cache-failure fallback path.
+        this.ensureCacheGeneration(expectedGeneration);
         const batch = stillMissing.slice(start, start + maximumEmbeddingBatchSize);
         const batchInputs = batch.map((item) => item.input);
         let responseVectors: number[][];

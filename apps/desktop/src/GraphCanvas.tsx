@@ -89,8 +89,6 @@ import {
 } from "./referenceSearch";
 import {
   NodeContentHost,
-  canvasContentPreview,
-  canvasExpandedCodeContentPreview,
   contentContainsSensitive,
   contentProcessorExtensionId,
   contentProcessorUsesCodePresentation,
@@ -101,10 +99,13 @@ import type {
   BuiltInExtensionActionHostResult,
   BuiltInExtensionMetadataInput,
 } from "./builtinExtensionHost";
+import { codePreviewLanguageFromProcessorId } from "./codePreviewLanguages";
 import {
-  codePreviewLanguageFromProcessorId,
-  type CodePreviewLanguage,
-} from "./codePreviewLanguages";
+  canvasContentPreview,
+  canvasExpandedCodeContentPreview,
+  compactNodeContent,
+  nodeDisplayLabel,
+} from "./nodePreview";
 import { CodePreviewSensitivityCache } from "./codePreviewSensitivity";
 import { TotpSecondClockProvider } from "./totpContent";
 import type { CanvasOperationItem } from "./canvasOperations";
@@ -275,11 +276,7 @@ interface GraphLabels {
   content: string;
   contentPlaceholder: string;
   contentProcessor: string;
-  codeCopy: string;
-  codeLanguages: Record<CodePreviewLanguage, string>;
-  codeTruncated: string;
-  extensionLanguage: string;
-  extensionLabels: Readonly<Record<string, string>>;
+  enhancementLabels: ContentEnhancementLabels;
   unsupportedContentProcessor: (processorId: string) => string;
   copySecret: string;
   copyNodes: string;
@@ -298,16 +295,6 @@ interface GraphLabels {
   markerSelectionConflict: string;
   removeMarker: string;
   saveMarkerNote: string;
-  secretCopy: string;
-  secretHide: string;
-  secretLabel: string;
-  secretMasked: string;
-  secretReveal: string;
-  totpCopy: string;
-  totpGenerating: string;
-  totpInvalid: string;
-  totpMasked: string;
-  totpRemaining: (seconds: number) => string;
   editNode: string;
   cutNodes: string;
   empty: string;
@@ -1326,26 +1313,6 @@ function canvasViewportsEqual(
   );
 }
 
-function compactNodeContent(content: string | null, maxLength = 32): string {
-  const compacted = (content ?? "").replace(/\s+/g, " ").trim();
-  if (compacted.length <= maxLength) {
-    return compacted;
-  }
-  return `${compacted.slice(0, maxLength - 1)}…`;
-}
-
-function referencedNodeLabel(
-  node: InformationNode,
-  unnamedLabel: string,
-  noContentLabel: string,
-): string {
-  if (node.name !== null) {
-    return node.name;
-  }
-
-  return `${unnamedLabel} · ${compactNodeContent(node.content) || noContentLabel}`;
-}
-
 export default function GraphCanvas({
   analyzingNodeId,
   appearanceTheme,
@@ -2216,12 +2183,12 @@ export default function GraphCanvas({
         (node) =>
           query.length === 0 ||
           normalizeNodeName(
-            referencedNodeLabel(node, labels.unnamed, labels.noContent),
+            nodeDisplayLabel(node, labels.unnamed, labels.noContent),
           ).includes(query),
       )
       .sort((left, right) =>
-        referencedNodeLabel(left, labels.unnamed, labels.noContent).localeCompare(
-          referencedNodeLabel(right, labels.unnamed, labels.noContent),
+        nodeDisplayLabel(left, labels.unnamed, labels.noContent).localeCompare(
+          nodeDisplayLabel(right, labels.unnamed, labels.noContent),
         ),
       );
   }, [
@@ -2502,8 +2469,8 @@ export default function GraphCanvas({
       referenceSearch.selectedTargetNodeIds,
       referenceSearch.query,
     ).sort((left, right) =>
-      referencedNodeLabel(left, labels.unnamed, labels.noContent).localeCompare(
-        referencedNodeLabel(right, labels.unnamed, labels.noContent),
+      nodeDisplayLabel(left, labels.unnamed, labels.noContent).localeCompare(
+        nodeDisplayLabel(right, labels.unnamed, labels.noContent),
       ),
     );
   }, [
@@ -2634,31 +2601,7 @@ export default function GraphCanvas({
             unsupportedContentProcessorLabel: labels.unsupportedContentProcessor,
             contentLabel: labels.content,
             contentPlaceholder: labels.contentPlaceholder,
-            enhancementLabels: {
-              code: {
-                copy: labels.codeCopy,
-                languages: labels.codeLanguages,
-                truncated: labels.codeTruncated,
-              },
-              extension: {
-                language: labels.extensionLanguage,
-                resolve: (key) => labels.extensionLabels[key] ?? null,
-              },
-              secret: {
-                copy: labels.secretCopy,
-                hide: labels.secretHide,
-                label: labels.secretLabel,
-                masked: labels.secretMasked,
-                reveal: labels.secretReveal,
-              },
-              totp: {
-                copy: labels.totpCopy,
-                generating: labels.totpGenerating,
-                invalid: labels.totpInvalid,
-                masked: labels.totpMasked,
-                remaining: labels.totpRemaining,
-              },
-            },
+            enhancementLabels: labels.enhancementLabels,
             extensionBaseRevision,
             editing,
             extensionMetadata: nodeExtensionMetadata,
@@ -2675,7 +2618,7 @@ export default function GraphCanvas({
               .map((target) => ({
                 filterActive: referenceFilterNodeIdSet.has(target.id),
                 id: target.id,
-                label: referencedNodeLabel(target, labels.unnamed, labels.noContent),
+                label: nodeDisplayLabel(target, labels.unnamed, labels.noContent),
               }))
               .sort((left, right) => left.label.localeCompare(right.label)),
             collapsedIncomingReferenceLabel: (() => {
@@ -3977,7 +3920,7 @@ export default function GraphCanvas({
               <div>
                 <strong>{labels.incomingReferenceBrowserTitle}</strong>
                 <span>
-                  {referencedNodeLabel(
+                  {nodeDisplayLabel(
                     incomingReferenceBrowserTarget,
                     labels.unnamed,
                     labels.noContent,
@@ -4014,7 +3957,7 @@ export default function GraphCanvas({
                 <p>{labels.incomingReferenceBrowserNoMatches}</p>
               ) : (
                 visibleIncomingReferenceBrowserSources.map((sourceNode) => {
-                  const sourceLabel = referencedNodeLabel(
+                  const sourceLabel = nodeDisplayLabel(
                     sourceNode,
                     labels.unnamed,
                     labels.noContent,
@@ -4201,7 +4144,7 @@ export default function GraphCanvas({
                 >
                   <strong>{node.name ?? labels.unnamed}</strong>
                   {node.name === null && (
-                    <span>{compactNodeContent(node.content) || labels.noContent}</span>
+                    <span>{compactNodeContent(node) || labels.noContent}</span>
                   )}
                 </button>
               ))
@@ -4545,7 +4488,7 @@ export default function GraphCanvas({
             <p>
               {labels.deleteNodeBody(
                 pendingDeletionNodes.map((node) =>
-                  referencedNodeLabel(node, labels.unnamed, labels.noContent),
+                  nodeDisplayLabel(node, labels.unnamed, labels.noContent),
                 ),
               )}
             </p>

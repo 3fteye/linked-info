@@ -42,6 +42,7 @@ interface DocumentImportDialogProps {
   draft: DocumentImportDraft | null;
   error: string | null;
   labels: DocumentImportDialogLabels;
+  loadingFile?: boolean;
   loadingExternalDraft: boolean;
   progress: { current: number; total: number } | null;
   placement: DocumentImportPlacement | null;
@@ -106,6 +107,7 @@ export default function DocumentImportDialog({
   draft,
   error,
   labels,
+  loadingFile = false,
   loadingExternalDraft,
   progress,
   placement,
@@ -121,6 +123,7 @@ export default function DocumentImportDialog({
   onSourceTextChange,
   onUpdateCandidate,
 }: DocumentImportDialogProps) {
+  const inputBlocked = busy || loadingExternalDraft || loadingFile;
   const selectedCount = draft?.candidates.filter((candidate) => candidate.selected).length ?? 0;
   return (
     <div className="modal-backdrop document-import-backdrop" role="presentation">
@@ -145,7 +148,7 @@ export default function DocumentImportDialog({
             <label>
               <span>{labels.sourceName}</span>
               <input
-                disabled={busy}
+                disabled={inputBlocked}
                 maxLength={240}
                 onChange={(event) => onSourceNameChange(event.target.value)}
                 placeholder={labels.sourceNamePlaceholder}
@@ -155,7 +158,7 @@ export default function DocumentImportDialog({
             <label>
               <span>{labels.sourceText}</span>
               <textarea
-                disabled={busy}
+                disabled={inputBlocked}
                 maxLength={120_000}
                 onChange={(event) => onSourceTextChange(event.target.value)}
                 placeholder={labels.sourceTextPlaceholder}
@@ -257,11 +260,11 @@ export default function DocumentImportDialog({
         <footer className="document-import-actions">
           {draft === null && (
             <div className="document-import-file-actions">
-              <button className="secondary-button" disabled={busy || loadingExternalDraft} onClick={onChooseFile} type="button">
+              <button className="secondary-button" disabled={inputBlocked} onClick={onChooseFile} type="button">
                 <Upload aria-hidden="true" size={15} />
                 {labels.chooseFile}
               </button>
-              <button className="secondary-button" disabled={busy || loadingExternalDraft} onClick={onChooseExternalDraft} type="button">
+              <button className="secondary-button" disabled={inputBlocked} onClick={onChooseExternalDraft} type="button">
                 <FileJson aria-hidden="true" size={15} />
                 {loadingExternalDraft ? labels.loadingExternalDraft : labels.chooseExternalDraft}
               </button>
@@ -270,7 +273,7 @@ export default function DocumentImportDialog({
           <button
             className="secondary-button"
             data-testid="document-import-choose-placement"
-            disabled={busy || loadingExternalDraft}
+            disabled={inputBlocked}
             onClick={onChoosePlacement}
             type="button"
           >
@@ -284,7 +287,7 @@ export default function DocumentImportDialog({
           {draft === null ? (
             <button
               className="primary-button"
-              disabled={busy || loadingExternalDraft || sourceText.trim().length === 0}
+              disabled={inputBlocked || sourceText.trim().length === 0}
               onClick={onAnalyze}
               type="button"
             >

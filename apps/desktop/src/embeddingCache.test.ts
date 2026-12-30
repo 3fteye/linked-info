@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EmbeddingMemoryLru } from "./embeddingCache";
-import { sha256Text } from "./embeddingService";
+import { sha256Text } from "./textHash";
 
 describe("embedding caches", () => {
   it("uses SHA-256 instead of raw text in cache identities", async () => {

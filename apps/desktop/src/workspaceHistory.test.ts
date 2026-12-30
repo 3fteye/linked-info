@@ -6,6 +6,8 @@ import {
   restoreWorkspaceHistory,
   stepWorkspaceHistoryBackward,
   stepWorkspaceHistoryForward,
+  canSwapWorkspaceHistory,
+  workspaceHistoryAvailability,
   workspaceHistoryStatesEqual,
 } from "./workspaceHistory";
 import {
@@ -233,6 +235,52 @@ describe("workspace history", () => {
     expect(timeline.undo).toHaveLength(1);
     expect(timeline.undo[0].after).toEqual(second);
     expect(timeline.redo).toHaveLength(0);
+  });
+
+  it("does not discard disk redo when only metadata property order changes", () => {
+    const before = captureWorkspaceHistory(workspace());
+    before.view.extensionMetadata["dev.example.preview"] = {
+      schemaVersion: 1, workspace: { theme: "light", columns: 2 }, byNodeId: {},
+    };
+    const after = structuredClone(before);
+    after.view.extensionMetadata["dev.example.preview"].workspace = { columns: 2, theme: "light" };
+    const history = appendWorkspaceHistory(emptyWorkspaceHistoryTimeline("redo"), before, after, 10);
+    expect(canSwapWorkspaceHistory(history, "redo")).toBe(true);
+    expect(history.undo).toHaveLength(0);
+  });
+
+  it("keeps disk redo after an unchanged edit but abandons it on a real branch", () => {
+    const before = captureWorkspaceHistory(workspace());
+    const history = emptyWorkspaceHistoryTimeline("redo");
+    const same = appendWorkspaceHistory(history, before, structuredClone(before), 10);
+    expect(workspaceHistoryAvailability(same)).toEqual({ canUndo: false, canRedo: true });
+    expect(canSwapWorkspaceHistory(same, "redo")).toBe(true);
+    const after = { ...before, nodes: [{ ...before.nodes[0], name: "Changed" }] };
+    const edited = appendWorkspaceHistory(same, before, after, 10);
+    expect(workspaceHistoryAvailability(edited)).toEqual({ canUndo: true, canRedo: false });
+    expect(canSwapWorkspaceHistory(edited, "redo")).toBe(false);
+  });
+
+  it("only crosses a disk undo boundary after undoing the newer edits", () => {
+    const before = captureWorkspaceHistory(workspace());
+    const after = { ...before, nodes: [{ ...before.nodes[0], name: "Changed" }] };
+    const history = appendWorkspaceHistory(emptyWorkspaceHistoryTimeline("undo"), before, after, 10);
+    expect(canSwapWorkspaceHistory(history, "undo")).toBe(false);
+    const undone = stepWorkspaceHistoryBackward(history)!;
+    expect(canSwapWorkspaceHistory(undone.timeline, "undo")).toBe(true);
+    expect(canSwapWorkspaceHistory(undone.timeline, "redo")).toBe(false);
+    expect(workspaceHistoryAvailability(undone.timeline)).toEqual({ canUndo: true, canRedo: true });
+  });
+
+  it("keeps only the most recent change when the history limit is one", () => {
+    const before = captureWorkspaceHistory(workspace());
+    const middle = { ...before, nodes: [{ ...before.nodes[0], name: "Middle" }] };
+    const after = { ...before, nodes: [{ ...before.nodes[0], name: "After" }] };
+    const first = appendWorkspaceHistory(emptyWorkspaceHistoryTimeline(), before, middle, 1);
+    const second = appendWorkspaceHistory(first, middle, after, 1);
+    const undo = stepWorkspaceHistoryBackward(second)!;
+    expect(undo.state).toEqual(middle);
+    expect(stepWorkspaceHistoryBackward(undo.timeline)).toBeNull();
   });
 
   it("rejects an invalid history limit", () => {

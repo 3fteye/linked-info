@@ -78,19 +78,8 @@ import {
   managedExtensionNodeInputForWorkspace,
   managedExtensionRegistry,
 } from "./managedExtensions";
-import {
-  buildDocumentImportWorkspace,
-  mergeDocumentImportCandidates,
-  parseExternalDocumentImportFile,
-  splitDocumentForImport,
-  validateExternalDocumentImportReferences,
-  validateExternalDocumentImportIsRestored,
-  type DocumentImportCandidate,
-  type DocumentImportDraft,
-  type DocumentImportLlmGateway,
-  type DocumentImportPlacement,
-} from "./documentImport";
-import { importDocumentDraft, importTextDocument } from "./documentImportBridge";
+import type { DocumentImportLlmGateway } from "./documentImport";
+import { useDocumentImport } from "./useDocumentImport";
 import {
   NodeContentHost,
   contentProcessorExtensionId,
@@ -110,6 +99,7 @@ import {
   codePreviewLanguages,
   type CodePreviewLanguage,
 } from "./codePreviewLanguages";
+import { nodeDisplayLabel } from "./nodePreview";
 import { contentMarkerRegistry } from "./contentMarker";
 import {
   compareNodesByName,
@@ -195,11 +185,14 @@ import WorkspaceRestorePreview from "./WorkspaceRestorePreview";
 import type { WorkspaceLifecycle } from "./workspaceLifecycle";
 import {
   appendWorkspaceHistory,
+  canSwapWorkspaceHistory,
   captureWorkspaceHistory,
   emptyWorkspaceHistoryTimeline,
   restoreWorkspaceHistory,
   stepWorkspaceHistoryBackward,
   stepWorkspaceHistoryForward,
+  workspaceHistoryAvailability,
+  type HistoryDirection,
   type WorkspaceHistoryState,
 } from "./workspaceHistory";
 import {
@@ -210,6 +203,7 @@ import {
   EmbeddingAnalysisFailure,
   EmbeddingAnalyzer,
   embeddingTransmissionEstimate,
+  nodeEmbeddingText,
   type EmbeddingGateway,
 } from "./embeddingService";
 import type {
@@ -289,8 +283,6 @@ interface PendingExtensionProposal {
   sourceName: string;
   workspace: WorkspaceSnapshot;
 }
-
-type WorkspaceReplacementHistoryBoundary = "undo" | "redo" | null;
 
 interface AppNotice {
   message: string;
@@ -457,27 +449,6 @@ function defaultNodePosition(index: number): { x: number; y: number } {
   };
 }
 
-function compactContent(content: string | null, maxLength = 32): string {
-  const compacted = (content ?? "").replace(/\s+/g, " ").trim();
-  if (compacted.length <= maxLength) {
-    return compacted;
-  }
-  return `${compacted.slice(0, maxLength - 1)}…`;
-}
-
-function nodeFilterLabel(
-  node: InformationNode,
-  unnamedLabel: string,
-  noContentLabel: string,
-): string {
-  if (node.name !== null) {
-    return node.name;
-  }
-
-  const summary = compactContent(node.content);
-  return `${unnamedLabel} · ${summary || noContentLabel}`;
-}
-
 type PendingWorkspaceDeletion =
   | { kind: "canvas"; canvasId: string }
   | { kind: "nodes"; nodeIds: string[] };
@@ -539,12 +510,10 @@ function App({
   const extensionWorkspaceRevisionRef = useRef(0);
   const workspaceSaveTimerRef = useRef<number | null>(null);
   const pendingWorkspaceCommitRef = useRef<{
-    kind: "capsule" | "extension";
+    kind: "capsule" | "extension" | "document";
     workspace: WorkspaceSnapshot;
   } | null>(null);
   const skipUnmountFlushRef = useRef(false);
-  const workspaceReplacementGenerationRef = useRef(0);
-  const documentImportCancelledRef = useRef(false);
   const workspaceChangedInSessionRef = useRef(false);
   const [persistenceReady, setPersistenceReady] = useState(false);
   const persistenceReadyRef = useRef(persistenceReady);
@@ -564,8 +533,7 @@ function App({
   const historyTimelineRef = useRef(emptyWorkspaceHistoryTimeline());
   const navigationHistoryRef = useRef(emptyCanvasNavigation());
   const [navigationAvailability, setNavigationAvailability] = useState({ back: false, forward: false });
-  const workspaceReplacementHistoryBoundaryRef =
-    useRef<WorkspaceReplacementHistoryBoundary>(null);
+  const workspaceReplacementGenerationRef = useRef(0);
   const workspaceReplacementHistoryBusyRef = useRef(false);
   const workspaceReplacementApplyBusyRef = useRef(false);
   const extensionProposalApplyBusyRef = useRef(false);
@@ -577,10 +545,9 @@ function App({
   const capsuleSuspendedRef = useRef(false);
   const capsuleOwnerAliveRef = useRef(true);
   const capsuleProcessRef = useRef<() => void>(() => {});
-  const [historyAvailability, setHistoryAvailability] = useState({
-    canUndo: false,
-    canRedo: false,
-  });
+  const [historyAvailability, setHistoryAvailability] = useState(() =>
+    workspaceHistoryAvailability(historyTimelineRef.current),
+  );
   const [searchTerm, setSearchTerm] = useState("");
   const [searchScope, setSearchScope] = useState<NodeSearchScope>("name");
   const [searchLocationScope, setSearchLocationScope] =
@@ -629,29 +596,8 @@ function App({
   const [pendingWorkspaceReplacement, setPendingWorkspaceReplacement] =
     useState<PendingWorkspaceReplacement | null>(null);
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
-  const [documentImportOpen, setDocumentImportOpen] = useState(false);
-  const [documentImportSourceName, setDocumentImportSourceName] = useState("");
-  const [documentImportSourceText, setDocumentImportSourceText] = useState("");
-  const [documentImportDraft, setDocumentImportDraft] =
-    useState<DocumentImportDraft | null>(null);
-  const [documentImportPlacement, setDocumentImportPlacement] =
-    useState<DocumentImportPlacement | null>(null);
-  const [documentImportPlacementSelecting, setDocumentImportPlacementSelecting] =
-    useState(false);
-  const [documentImportPreview, setDocumentImportPreview] = useState<{
-    draft: DocumentImportDraft;
-    placement: DocumentImportPlacement;
-    workspace: WorkspaceSnapshot;
-  } | null>(null);
   const [pendingExtensionProposal, setPendingExtensionProposal] =
     useState<PendingExtensionProposal | null>(null);
-  const [documentImportBusy, setDocumentImportBusy] = useState(false);
-  const [documentImportExternalLoading, setDocumentImportExternalLoading] = useState(false);
-  const [documentImportProgress, setDocumentImportProgress] = useState<{
-    current: number;
-    total: number;
-  } | null>(null);
-  const [documentImportError, setDocumentImportError] = useState<string | null>(null);
   const [automaticBackupHistory, setAutomaticBackupHistory] =
     useState<WorkspaceBackupHistoryStatus | null>(null);
   const [automaticBackupHistoryLoading, setAutomaticBackupHistoryLoading] =
@@ -950,265 +896,16 @@ function App({
     setManagedExtensions(installed);
   }
 
-  function openDocumentImport() {
-    documentImportCancelledRef.current = false;
-    setDocumentImportOpen(true);
-    setDocumentImportDraft(null);
-    setDocumentImportPlacement(null);
-    setDocumentImportPlacementSelecting(false);
-    setDocumentImportPreview(null);
-    setDocumentImportSourceName("");
-    setDocumentImportSourceText("");
-    setDocumentImportError(null);
-    setDocumentImportProgress(null);
-  }
-
-  function discardDocumentImport() {
-    documentImportCancelledRef.current = true;
-    setDocumentImportOpen(false);
-    setDocumentImportDraft(null);
-    setDocumentImportPlacement(null);
-    setDocumentImportPlacementSelecting(false);
-    setDocumentImportSourceName("");
-    setDocumentImportSourceText("");
-    setDocumentImportError(null);
-    setDocumentImportProgress(null);
-    if (documentImportBusy) void localLlmRuntime.stop();
-  }
-
-  function chooseDocumentImportPlacement() {
-    if (documentImportBusy || documentImportExternalLoading) {
-      return;
-    }
-    setDocumentImportOpen(false);
-    setDocumentImportPlacementSelecting(true);
-    setActiveView("canvas");
-  }
-
-  function cancelDocumentImportPlacement() {
-    setDocumentImportPlacementSelecting(false);
-    setDocumentImportOpen(true);
-  }
-
-  function selectDocumentImportPlacement(position: { x: number; y: number }) {
-    setDocumentImportPlacement({
-      x: Math.round(position.x / 20) * 20,
-      y: Math.round(position.y / 20) * 20,
-    });
-    setDocumentImportPlacementSelecting(false);
-    setDocumentImportOpen(true);
-  }
-
-  async function chooseDocumentImportFile() {
-    if (documentImportBusy) return;
-    setDocumentImportError(null);
-    try {
-      const file = await importTextDocument();
-      if (file === null) return;
-      setDocumentImportSourceName(file.name);
-      setDocumentImportSourceText(file.text);
-    } catch (error) {
-      setDocumentImportError(
-        t("documentImport.errors.file", { reason: errorReason(error) }),
-      );
-    }
-  }
-
-  async function chooseExternalDocumentImportDraft() {
-    if (documentImportBusy || documentImportExternalLoading) return;
-    setDocumentImportExternalLoading(true);
-    setDocumentImportError(null);
-    try {
-      const file = await importDocumentDraft();
-      if (file === null) return;
-      const external = parseExternalDocumentImportFile(file.text);
-      validateExternalDocumentImportIsRestored(external);
-      const candidates = mergeDocumentImportCandidates(
-        external.responses,
-        workspaceRef.current,
-      );
-      validateExternalDocumentImportReferences(candidates, workspaceRef.current);
-      const sourceHash = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(external.sourceText),
-      );
-      const hash = Array.from(new Uint8Array(sourceHash), (value) =>
-        value.toString(16).padStart(2, "0"),
-      ).join("");
-      setDocumentImportSourceName(external.sourceName);
-      setDocumentImportSourceText(external.sourceText);
-      setDocumentImportDraft({
-        sourceNodeId: crypto.randomUUID(),
-        sourceName: external.sourceName,
-        sourceText: external.sourceText,
-        sourceHash: hash,
-        importedAtMs: Date.now(),
-        modelId: "external",
-        candidates,
-      });
-    } catch (error) {
-      setDocumentImportError(
-        t("documentImport.errors.externalDraft", { reason: errorReason(error) }),
-      );
-    } finally {
-      setDocumentImportExternalLoading(false);
-    }
-  }
-
-  async function analyzeDocumentImport() {
-    if (documentImportBusy) return;
-    const sourceText = documentImportSourceText;
-    if (sourceText.trim().length === 0) return;
-    setDocumentImportBusy(true);
-    documentImportCancelledRef.current = false;
-    setDocumentImportError(null);
-    setLocalLlmProgress(null);
-    const replacementGeneration = workspaceReplacementGenerationRef.current;
-    try {
-      const chunks = splitDocumentForImport(sourceText);
-      const sourceName = documentImportSourceName.trim() || t("documentImport.pastedSource");
-      const responses = [];
-      for (let index = 0; index < chunks.length; index += 1) {
-        if (documentImportCancelledRef.current) {
-          throw new Error("document_import_cancelled");
-        }
-        setDocumentImportProgress({ current: index + 1, total: chunks.length });
-        responses.push(
-          await documentImportLlmGateway.extractChunk(llmSettings.localModel, {
-            sourceName,
-            chunkIndex: index,
-            chunkCount: chunks.length,
-            text: chunks[index],
-          }),
-        );
-      }
-      if (documentImportCancelledRef.current) {
-        throw new Error("document_import_cancelled");
-      }
-      if (replacementGeneration !== workspaceReplacementGenerationRef.current) {
-        throw new Error("document_import_outdated");
-      }
-      const sourceHash = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(sourceText),
-      );
-      const hash = Array.from(new Uint8Array(sourceHash), (value) =>
-        value.toString(16).padStart(2, "0"),
-      ).join("");
-      setDocumentImportDraft({
-        sourceNodeId: crypto.randomUUID(),
-        sourceName,
-        sourceText,
-        sourceHash: hash,
-        importedAtMs: Date.now(),
-        modelId: llmSettings.localModel,
-        candidates: mergeDocumentImportCandidates(responses, workspaceRef.current),
-      });
-    } catch (error) {
-      const reason = errorReason(error);
-      if (documentImportCancelledRef.current || reason === "document_import_cancelled") {
-        return;
-      }
-      setDocumentImportError(
-        reason === "documentImportTooLarge" || reason === "documentImportTooManyChunks"
-          ? t(`documentImport.errors.${reason}`)
-          : t("documentImport.errors.analysis", { reason }),
-      );
-    } finally {
-      setDocumentImportBusy(false);
-      setDocumentImportProgress(null);
-    }
-  }
-
-  function updateDocumentImportCandidate(
-    candidateId: string,
-    patch: Partial<DocumentImportCandidate>,
-  ) {
-    setDocumentImportDraft((current) =>
-      current === null
-        ? null
-        : {
-            ...current,
-            candidates: current.candidates.map((candidate) => {
-              if (candidate.id !== candidateId) return candidate;
-              const next = { ...candidate, ...patch };
-              if (patch.name !== undefined) {
-                const normalizedName = normalizeNodeName(patch.name);
-                next.matchedNodeId =
-                  workspaceRef.current.nodes.find(
-                    (node) =>
-                      node.name !== null &&
-                      normalizeNodeName(node.name) === normalizedName,
-                  )?.id ?? null;
-              }
-              return next;
-            }),
-          },
-    );
-    setDocumentImportError(null);
-  }
-
-  function previewDocumentImport() {
-    if (documentImportDraft === null || documentImportPlacement === null) return;
-    try {
-      const result = buildDocumentImportWorkspace(
-        workspaceRef.current,
-        documentImportDraft,
-        documentImportPlacement,
-      );
-      setDocumentImportPreview({
-        draft: documentImportDraft,
-        placement: documentImportPlacement,
-        workspace: result.workspace,
-      });
-      setDocumentImportOpen(false);
-      setDocumentImportError(null);
-    } catch (error) {
-      setDocumentImportError(
-        t("documentImport.errors.draft", { reason: errorReason(error) }),
-      );
-    }
-  }
-
-  function cancelDocumentImportPreview() {
-    setDocumentImportPreview(null);
-    setDocumentImportOpen(true);
-  }
-
-  function confirmDocumentImport() {
-    if (documentImportPreview === null) return;
-    try {
-      const result = buildDocumentImportWorkspace(
-        workspaceRef.current,
-        documentImportPreview.draft,
-        documentImportPreview.placement,
-      );
-      updateWorkspace(() => result.workspace, {
-        flushImmediately: true,
-        recordHistory: true,
-      });
-      setDocumentImportPreview(null);
-      setDocumentImportDraft(null);
-      setDocumentImportPlacement(null);
-      setDocumentImportPlacementSelecting(false);
-      setDocumentImportSourceName("");
-      setDocumentImportSourceText("");
-      setActiveView("canvas");
-      showAppNotice(
-        t("documentImport.success", {
-          nodes: result.addedNodeCount,
-          matched: result.matchedNodeCount,
-          references: result.addedReferenceCount,
-        }),
-      );
-    } catch (error) {
-      setDocumentImportPreview(null);
-      setDocumentImportOpen(true);
-      setDocumentImportError(
-        t("documentImport.errors.outdated", { reason: errorReason(error) }),
-      );
-    }
-  }
+  const documentImport = useDocumentImport({
+    workspaceRef,
+    gateway: documentImportLlmGateway,
+    model: llmSettings.localModel,
+    startAnalysis: () => setLocalLlmProgress(null),
+    stopAnalysis: () => localLlmRuntime.stop(),
+    showCanvas: () => setActiveView("canvas"),
+    showNotice: showAppNotice,
+    commit: (next) => persistWorkspaceChange(next, "document"),
+  });
 
   useEffect(() => {
     if (!workspaceSecurityStatus.encrypted) {
@@ -1511,6 +1208,8 @@ function App({
     return () => { capsuleOwnerAliveRef.current = false; };
   }, []);
 
+  useEffect(() => () => embeddingAnalyzer.clearCache(), [embeddingAnalyzer]);
+
   useEffect(() => {
     let active = true;
 
@@ -1609,10 +1308,7 @@ function App({
       notifyFailure: () => showAppNotice(t("capsule.saveFailed")),
       acquire() {
         workspaceMutationBlockedRef.current = true;
-        if (workspaceSaveTimerRef.current !== null) {
-          window.clearTimeout(workspaceSaveTimerRef.current);
-          workspaceSaveTimerRef.current = null;
-        }
+        cancelScheduledWorkspaceSave();
         const before = workspaceRef.current;
         return {
           before,
@@ -1620,14 +1316,13 @@ function App({
             pendingWorkspaceCommitRef.current = { kind: "capsule", workspace };
           },
           publish(next, duplicate) {
-            if (!duplicate) {
+            if (duplicate) {
+              workspaceRef.current = next;
+              setWorkspace(next);
+            } else {
               recordHistory(captureWorkspaceHistory(before), captureWorkspaceHistory(next));
-              workspaceChangedInSessionRef.current = true;
-              automaticOffsiteRevisionRef.current += 1;
-              extensionWorkspaceRevisionRef.current += 1;
+              publishWorkspaceChange(next);
             }
-            workspaceRef.current = next;
-            setWorkspace(next);
             showAppNotice(t("capture.state.archived"));
           },
           finish(completion) {
@@ -1794,8 +1489,8 @@ function App({
     return workspace.nodes
       .filter((node) => !selectedIds.has(node.id))
       .sort((left, right) =>
-        nodeFilterLabel(left, t("nodes.unnamed"), t("nodes.noContent")).localeCompare(
-          nodeFilterLabel(right, t("nodes.unnamed"), t("nodes.noContent")),
+        nodeDisplayLabel(left, t("nodes.unnamed"), t("nodes.noContent")).localeCompare(
+          nodeDisplayLabel(right, t("nodes.unnamed"), t("nodes.noContent")),
           activeLanguage,
         ),
       );
@@ -1991,6 +1686,8 @@ function App({
       },
       totp: {
         copy: t("totp.copy"),
+        copyAgain: t("totp.copyAgain"),
+        failed: t("totp.failed"),
         generating: t("totp.generating"),
         invalid: t("totp.invalid"),
         masked: t("totp.masked"),
@@ -2004,7 +1701,6 @@ function App({
     if (!persistenceReady || workspaceMutationBlockedRef.current) {
       return;
     }
-    workspaceRef.current = workspace;
     const captureAutomaticBackup = workspaceChangedInSessionRef.current;
     const automaticOffsiteRevision = automaticOffsiteRevisionRef.current;
     const saveTimer = window.setTimeout(
@@ -2186,13 +1882,11 @@ function App({
     let encryptionAttempted = false;
     let encryptionCommitted = false;
     if (securityDialog === "enable") {
+      invalidateSmartReferenceQueue();
       workspaceMutationBlockedRef.current = true;
       capsuleSuspendedRef.current = true;
       skipUnmountFlushRef.current = true;
-      if (workspaceSaveTimerRef.current !== null) {
-        window.clearTimeout(workspaceSaveTimerRef.current);
-        workspaceSaveTimerRef.current = null;
-      }
+      cancelScheduledWorkspaceSave();
     }
     try {
       await persistence.save(workspaceRef.current);
@@ -2226,7 +1920,6 @@ function App({
         skipUnmountFlushRef.current = false;
         updateWorkspaceSecurityStatus(enabled.securityStatus);
         await capsuleHost.setReady(true).catch(() => {});
-        embeddingAnalyzer.clearCache();
         setVectorCacheStatus(await embeddingVectorCache.inspect());
         showAppNotice(t("security.enableSuccess"));
       } else {
@@ -2640,10 +2333,7 @@ function App({
     setNavigationAvailability({ back: false, forward: false });
     setTemplatesOpen(false);
     setTemplatePlacement(null);
-    if (workspaceSaveTimerRef.current !== null) {
-      window.clearTimeout(workspaceSaveTimerRef.current);
-      workspaceSaveTimerRef.current = null;
-    }
+    cancelScheduledWorkspaceSave();
     try {
       // An admitted replacement may already have changed disk authority while
       // React still holds the previous workspace. Lock immediately without a
@@ -2801,6 +2491,30 @@ function App({
     }
   }
 
+  function invalidateSmartReferenceQueue() {
+    smartReferenceQueueGenerationRef.current += 1;
+    embeddingAnalyzer.clearCache();
+    smartReferenceMemoryCacheRef.current.clear();
+    setSmartReferenceTasks([]);
+    setSmartReferenceResult(null);
+    setSmartReferenceStatus(null);
+  }
+
+  function isCurrentAnalysis(generation: number) {
+    return capsuleOwnerAliveRef.current &&
+      generation === smartReferenceQueueGenerationRef.current;
+  }
+
+  // Fingerprints are asynchronous. Before using one, also check the current
+  // source synchronously so edits during the digest cannot slip through.
+  function sameAnalysisSource(snapshot: WorkspaceSnapshot, nodeId: string) {
+    if (snapshot.nodes === workspaceRef.current.nodes) return true;
+    const before = snapshot.nodes.find((node) => node.id === nodeId);
+    const after = workspaceRef.current.nodes.find((node) => node.id === nodeId);
+    return before !== undefined && after !== undefined &&
+      (before === after || nodeEmbeddingText(before) === nodeEmbeddingText(after));
+  }
+
   function changeEmbeddingConfiguration(patch: Partial<EmbeddingSettings>) {
     const next = updateEmbeddingSettings(embeddingSettings, patch);
     const modelFingerprintChanged =
@@ -2813,9 +2527,7 @@ function App({
       setRemoteEmbeddingToken("");
     }
     if (resultSettingsChanged) {
-      setSmartReferenceResult(null);
-      smartReferenceQueueGenerationRef.current += 1;
-      setSmartReferenceTasks([]);
+      invalidateSmartReferenceQueue();
       setLocalEmbeddingProgress(null);
     }
     setEmbeddingSettings(next);
@@ -2830,9 +2542,7 @@ function App({
   function changeLlmConfiguration(patch: Partial<LlmSettings>) {
     const next = updateLlmSettings(llmSettings, patch);
     setLlmSettings(next);
-    setSmartReferenceResult(null);
-    smartReferenceQueueGenerationRef.current += 1;
-    setSmartReferenceTasks([]);
+    invalidateSmartReferenceQueue();
     setLocalLlmProgress(null);
     if (!next.enabled) {
       void localLlmRuntime.stop();
@@ -2965,7 +2675,11 @@ function App({
     setCancellingLocalDownload(false);
     setSmartReferenceStatus(null);
     const currentWorkspace = workspaceRef.current;
-    const replacementGeneration = workspaceReplacementGenerationRef.current;
+    const ensureCurrent = () => {
+      if (!isCurrentAnalysis(queueGeneration) || !sameAnalysisSource(currentWorkspace, nodeId)) {
+        throw new Error("smart_reference_source_changed");
+      }
+    };
     const sourceFingerprint = await smartReferenceSourceFingerprint(
       nodeId,
       currentWorkspace,
@@ -2979,20 +2693,19 @@ function App({
       currentEmbeddingSettings,
       currentLlmSettings,
     );
-    const memoryResult = smartReferenceMemoryCacheRef.current.get(analysisKey);
-    if (memoryResult !== undefined) {
-      rememberSmartReferenceResult(analysisKey, memoryResult);
+    ensureCurrent();
+    const cachedResult = smartReferenceMemoryCacheRef.current.get(analysisKey)
+      ?? await smartReferenceResultCache.read(analysisKey);
+    ensureCurrent();
+    if (
+      cachedResult !== null &&
+      cachedResult.sourceNodeId === nodeId &&
+      cachedResult.sourceFingerprint === sourceFingerprint
+    ) {
+      rememberSmartReferenceResult(analysisKey, cachedResult);
       return {
         cacheHit: true,
-        result: hydrateSmartReferenceResult(analysisKey, memoryResult),
-      };
-    }
-    const persistentResult = await smartReferenceResultCache.read(analysisKey);
-    if (persistentResult !== null) {
-      rememberSmartReferenceResult(analysisKey, persistentResult);
-      return {
-        cacheHit: true,
-        result: hydrateSmartReferenceResult(analysisKey, persistentResult),
+        result: hydrateSmartReferenceResult(analysisKey, cachedResult),
       };
     }
     const analysis = await embeddingAnalyzer.analyze(
@@ -3002,6 +2715,7 @@ function App({
       currentEmbeddingSettings,
       remoteEmbeddingToken,
     );
+    ensureCurrent();
     let llmSelectedNodeIds: string[] = [];
     let llmUncertainNodeIds: string[] = [];
     let llmNoMatch = false;
@@ -3025,19 +2739,7 @@ function App({
         llmNoMatch = decision.noMatch;
       }
     }
-    if (
-      queueGeneration !== smartReferenceQueueGenerationRef.current ||
-      replacementGeneration !== workspaceReplacementGenerationRef.current
-    ) {
-      throw new Error("smart_reference_source_changed");
-    }
-    const currentSourceFingerprint = await smartReferenceSourceFingerprint(
-      nodeId,
-      workspaceRef.current,
-    );
-    if (currentSourceFingerprint !== sourceFingerprint) {
-      throw new Error("smart_reference_source_changed");
-    }
+    ensureCurrent();
     const automaticCandidateIds =
       !currentLlmSettings.enabled &&
       currentEmbeddingSettings.autoReferenceEnabled &&
@@ -3052,13 +2754,20 @@ function App({
         : [];
     const automaticallyAddedNodeIds: string[] = [];
     if (automaticCandidateIds.length > 0) {
+      const checked = workspaceRef.current;
       const latestKey = await smartReferenceResultCacheKey(
         nodeId,
-        workspaceRef.current,
+        checked,
         embeddingSettingsRef.current,
         llmSettingsRef.current,
       );
-      if (latestKey !== analysisKey) {
+      ensureCurrent();
+      if (
+        latestKey !== analysisKey ||
+        workspaceMutationBlockedRef.current ||
+        checked.nodes !== workspaceRef.current.nodes ||
+        checked.references !== workspaceRef.current.references
+      ) {
         throw new Error("smart_reference_workspace_changed_before_auto_reference");
       }
       updateWorkspace(
@@ -3120,6 +2829,7 @@ function App({
       try {
         await smartReferenceResultCache.write(analysisKey, cached);
       } catch (error) {
+        ensureCurrent();
         setSmartReferenceCacheMessage(
           t("smartReference.settings.resultCache.writeFailed", {
             reason: errorReason(error),
@@ -3134,6 +2844,7 @@ function App({
         llmSettingsRef.current,
       );
     }
+    ensureCurrent();
     return {
       cacheHit: false,
       result: hydrateSmartReferenceResult(
@@ -3180,11 +2891,11 @@ function App({
     if (task.result === null) {
       return;
     }
-    const currentSourceFingerprint = await smartReferenceSourceFingerprint(
-      task.nodeId,
-      workspaceRef.current,
-    );
-    if (currentSourceFingerprint !== task.result.sourceFingerprint) {
+    const generation = smartReferenceQueueGenerationRef.current;
+    const checked = workspaceRef.current;
+    const fingerprint = await smartReferenceSourceFingerprint(task.nodeId, checked);
+    if (!isCurrentAnalysis(generation)) return;
+    if (fingerprint !== task.result.sourceFingerprint || !sameAnalysisSource(checked, task.nodeId)) {
       const message = t("smartReference.errors.sourceChanged");
       setSmartReferenceTasks((current) =>
         current.map((candidate) =>
@@ -3354,19 +3065,16 @@ function App({
     if (result === null) {
       return;
     }
-    const currentNodeIds = new Set(
-      workspaceRef.current.nodes.map((node) => node.id),
-    );
-    const currentSourceFingerprint = await smartReferenceSourceFingerprint(
-      result.sourceNodeId,
-      workspaceRef.current,
-    );
-    if (currentSourceFingerprint !== result.sourceFingerprint) {
+    const generation = smartReferenceQueueGenerationRef.current;
+    const checked = workspaceRef.current;
+    const fingerprint = await smartReferenceSourceFingerprint(result.sourceNodeId, checked);
+    if (!isCurrentAnalysis(generation) || workspaceMutationBlockedRef.current) return;
+    if (fingerprint !== result.sourceFingerprint || !sameAnalysisSource(checked, result.sourceNodeId)) {
       setSmartReferenceStatus(t("smartReference.errors.sourceChanged"));
       setSmartReferenceResult(null);
       return;
     }
-    if (!currentNodeIds.has(targetNodeId)) {
+    if (!workspaceRef.current.nodes.some((node) => node.id === targetNodeId)) {
       setSmartReferenceStatus(t("smartReference.errors.candidateMissing"));
       setSmartReferenceResult((current) =>
         current === null
@@ -3394,7 +3102,9 @@ function App({
       { flushImmediately: true, recordHistory: true },
     );
     setSmartReferenceResult((current) =>
-      current === null || current.acceptedNodeIds.includes(targetNodeId)
+      current === null ||
+      current.analysisKey !== result.analysisKey ||
+      current.acceptedNodeIds.includes(targetNodeId)
         ? current
         : {
             ...current,
@@ -3403,7 +3113,7 @@ function App({
     );
     setSmartReferenceTasks((current) =>
       current.map((task) =>
-        task.nodeId !== result.sourceNodeId || task.result === null
+        task.result === null || task.result.analysisKey !== result.analysisKey
           ? task
           : {
               ...task,
@@ -3418,6 +3128,69 @@ function App({
     );
   }
 
+  function cancelScheduledWorkspaceSave() {
+    if (workspaceSaveTimerRef.current !== null) {
+      window.clearTimeout(workspaceSaveTimerRef.current);
+      workspaceSaveTimerRef.current = null;
+    }
+  }
+
+  function publishWorkspaceChange(next: WorkspaceSnapshot, affectsOffsiteBackup = true) {
+    workspaceChangedInSessionRef.current = true;
+    if (affectsOffsiteBackup) {
+      automaticOffsiteRevisionRef.current += 1;
+      extensionWorkspaceRevisionRef.current += 1;
+    }
+    workspaceRef.current = next;
+    setWorkspace(next);
+  }
+
+  async function primaryStillMatches(before: WorkspaceSnapshot): Promise<boolean> {
+    try {
+      const primary = await persistence.load();
+      return primary.status === "ready" &&
+        serializeStoredWorkspace(primary.workspace) === serializeStoredWorkspace(before);
+    } catch {
+      return false;
+    }
+  }
+
+  async function persistWorkspaceChange(
+    next: WorkspaceSnapshot,
+    kind: "document" | "extension",
+  ) {
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current) {
+      throw new Error("workspace_mutation_blocked");
+    }
+    const before = workspaceRef.current;
+    workspaceMutationBlockedRef.current = true;
+    cancelScheduledWorkspaceSave();
+    pendingWorkspaceCommitRef.current = { kind, workspace: next };
+    try {
+      await persistence.save(next);
+      if (!capsuleOwnerAliveRef.current) throw new Error("workspace_session_disposed");
+      recordHistory(captureWorkspaceHistory(before), captureWorkspaceHistory(next));
+      publishWorkspaceChange(next);
+      workspaceMutationBlockedRef.current = false;
+    } catch (error) {
+      // A rejected save may have written the primary before legacy cleanup
+      // failed. Only a confirmed unchanged primary makes a retry safe.
+      const unchanged = capsuleOwnerAliveRef.current && await primaryStillMatches(before);
+      if (capsuleOwnerAliveRef.current) {
+        if (unchanged) {
+          workspaceMutationBlockedRef.current = false;
+        } else {
+          skipUnmountFlushRef.current = true;
+          setPersistenceRecoveryRequired(true);
+          setPersistenceReady(false);
+        }
+      }
+      throw error;
+    } finally {
+      pendingWorkspaceCommitRef.current = null;
+    }
+  }
+
   function updateWorkspace(
     updater: (current: WorkspaceSnapshot) => WorkspaceSnapshot,
     options: WorkspaceUpdateOptions = {},
@@ -3430,16 +3203,10 @@ function App({
     if (next === current) {
       return current;
     }
-    workspaceChangedInSessionRef.current = true;
-    if (options.affectsOffsiteBackup !== false) {
-      automaticOffsiteRevisionRef.current += 1;
-      extensionWorkspaceRevisionRef.current += 1;
-    }
     if (options.recordHistory) {
       recordHistory(captureWorkspaceHistory(current), captureWorkspaceHistory(next));
     }
-    workspaceRef.current = next;
-    setWorkspace(next);
+    publishWorkspaceChange(next, options.affectsOffsiteBackup);
     if (options.flushImmediately) {
       void persistence.save(next).catch(() => {
         setBackupStatus(t("storage.saveFailed"));
@@ -3449,58 +3216,37 @@ function App({
   }
 
   function syncHistoryAvailability() {
-    setHistoryAvailability({
-      canUndo:
-        historyTimelineRef.current.undo.length > 0 ||
-        workspaceReplacementHistoryBoundaryRef.current === "undo",
-      canRedo:
-        historyTimelineRef.current.redo.length > 0 ||
-        workspaceReplacementHistoryBoundaryRef.current === "redo",
-    });
+    setHistoryAvailability(workspaceHistoryAvailability(historyTimelineRef.current));
   }
 
-  function clearHistory() {
+  function clearHistory(boundary: HistoryDirection | null = null) {
     navigationHistoryRef.current = emptyCanvasNavigation();
     setNavigationAvailability({ back: false, forward: false });
     setCanvasFocusRequest(null);
     setTemplatesOpen(false);
     setTemplatePlacement(null);
-    historyTimelineRef.current = emptyWorkspaceHistoryTimeline();
-    workspaceReplacementHistoryBoundaryRef.current = null;
+    historyTimelineRef.current = emptyWorkspaceHistoryTimeline(boundary);
     editBaselineRef.current = null;
     syncHistoryAvailability();
   }
 
-  function setWorkspaceReplacementHistoryBoundary(
-    boundary: WorkspaceReplacementHistoryBoundary,
-  ) {
-    workspaceReplacementHistoryBoundaryRef.current = boundary;
+  function setWorkspaceReplacementHistoryBoundary(boundary: HistoryDirection | null) {
+    historyTimelineRef.current = { ...historyTimelineRef.current, replacement: boundary };
     syncHistoryAvailability();
   }
 
   function recordHistory(before: WorkspaceHistoryState, after: WorkspaceHistoryState) {
-    if (workspaceReplacementHistoryBoundaryRef.current !== null) {
-      dismissAppNotice();
-    }
-    if (workspaceReplacementHistoryBoundaryRef.current === "redo") {
-      workspaceReplacementHistoryBoundaryRef.current = null;
-    }
-    historyTimelineRef.current = appendWorkspaceHistory(
-      historyTimelineRef.current,
-      before,
-      after,
-      workspaceHistoryLimit,
-    );
+    const current = historyTimelineRef.current;
+    const next = appendWorkspaceHistory(current, before, after, workspaceHistoryLimit);
+    if (next === current) return;
+    if (current.replacement !== null) dismissAppNotice();
+    historyTimelineRef.current = next;
     syncHistoryAvailability();
   }
 
   function applyHistoryState(state: WorkspaceHistoryState) {
     const next = restoreWorkspaceHistory(state, workspaceRef.current.view);
-    workspaceChangedInSessionRef.current = true;
-    automaticOffsiteRevisionRef.current += 1;
-    extensionWorkspaceRevisionRef.current += 1;
-    workspaceRef.current = next;
-    setWorkspace(next);
+    publishWorkspaceChange(next);
     setEditingNodeId(null);
     editBaselineRef.current = null;
     const existingNodeIds = new Set(next.nodes.map((node) => node.id));
@@ -3512,14 +3258,17 @@ function App({
     });
   }
 
-  function undoWorkspace() {
-    if (editingNodeId !== null || workspaceMutationBlockedRef.current) {
+  function stepHistory(direction: HistoryDirection) {
+    if (editingNodeIdRef.current !== null || workspaceMutationBlockedRef.current) {
       return;
     }
-    const step = stepWorkspaceHistoryBackward(historyTimelineRef.current);
+    const history = historyTimelineRef.current;
+    const step = direction === "undo"
+      ? stepWorkspaceHistoryBackward(history)
+      : stepWorkspaceHistoryForward(history);
     if (step === null) {
-      if (workspaceReplacementHistoryBoundaryRef.current === "undo") {
-        void swapWorkspaceWithRecovery("undo");
+      if (canSwapWorkspaceHistory(history, direction)) {
+        void swapWorkspaceWithRecovery(direction);
       }
       return;
     }
@@ -3528,20 +3277,12 @@ function App({
     syncHistoryAvailability();
   }
 
+  function undoWorkspace() {
+    stepHistory("undo");
+  }
+
   function redoWorkspace() {
-    if (editingNodeId !== null || workspaceMutationBlockedRef.current) {
-      return;
-    }
-    const step = stepWorkspaceHistoryForward(historyTimelineRef.current);
-    if (step === null) {
-      if (workspaceReplacementHistoryBoundaryRef.current === "redo") {
-        void swapWorkspaceWithRecovery("redo");
-      }
-      return;
-    }
-    historyTimelineRef.current = step.timeline;
-    applyHistoryState(step.state);
-    syncHistoryAvailability();
+    stepHistory("redo");
   }
 
   function saveNodeTemplate(template: NodeTemplate): boolean {
@@ -3656,7 +3397,12 @@ function App({
         state: captureWorkspaceHistory(workspaceRef.current),
       };
       setActiveView("canvas");
-      window.setTimeout(() => setEditingNodeId(nodeId), 0);
+      const baseline = editBaselineRef.current;
+      window.setTimeout(() => {
+        if (editBaselineRef.current === baseline && !workspaceMutationBlockedRef.current) {
+          setEditingNodeId(nodeId);
+        }
+      }, 0);
     }
   }
 
@@ -3864,10 +3610,7 @@ function App({
       throw new Error("workspace_mutation_blocked");
     }
     workspaceMutationBlockedRef.current = true;
-    if (workspaceSaveTimerRef.current !== null) {
-      window.clearTimeout(workspaceSaveTimerRef.current);
-      workspaceSaveTimerRef.current = null;
-    }
+    cancelScheduledWorkspaceSave();
     const current = workspaceRef.current;
     let next = current;
     let metadataMigrationId: string | null = null;
@@ -3913,11 +3656,7 @@ function App({
       updateManagedExtensions(installed);
 
       if (next !== current) {
-        workspaceChangedInSessionRef.current = true;
-        automaticOffsiteRevisionRef.current += 1;
-        extensionWorkspaceRevisionRef.current += 1;
-        workspaceRef.current = next;
-        setWorkspace(next);
+        publishWorkspaceChange(next);
       }
       if (preview.metadataMigrationRequired) {
         clearHistory();
@@ -3963,29 +3702,11 @@ function App({
     if (view === current.view) {
       return;
     }
-    const next = { ...current, view };
-    workspaceMutationBlockedRef.current = true;
-    if (workspaceSaveTimerRef.current !== null) {
-      window.clearTimeout(workspaceSaveTimerRef.current);
-      workspaceSaveTimerRef.current = null;
-    }
-    pendingWorkspaceCommitRef.current = { kind: "extension", workspace: next };
-    try {
-      await persistence.save(next);
-      recordHistory(captureWorkspaceHistory(current), captureWorkspaceHistory(next));
-      workspaceChangedInSessionRef.current = true;
-      automaticOffsiteRevisionRef.current += 1;
-      extensionWorkspaceRevisionRef.current += 1;
-      workspaceRef.current = next;
-      setWorkspace(next);
-      showAppNotice(t("extensions.manager.metadataCleared"), {
-        label: t("actions.undo"),
-        run: undoWorkspace,
-      });
-    } finally {
-      pendingWorkspaceCommitRef.current = null;
-      workspaceMutationBlockedRef.current = false;
-    }
+    await persistWorkspaceChange({ ...current, view }, "extension");
+    showAppNotice(t("extensions.manager.metadataCleared"), {
+      label: t("actions.undo"),
+      run: undoWorkspace,
+    });
   }
 
   function prepareExtensionActionWorkspace(
@@ -4114,11 +3835,6 @@ function App({
       return;
     }
     extensionProposalApplyBusyRef.current = true;
-    workspaceMutationBlockedRef.current = true;
-    if (workspaceSaveTimerRef.current !== null) {
-      window.clearTimeout(workspaceSaveTimerRef.current);
-      workspaceSaveTimerRef.current = null;
-    }
     try {
       const current = workspaceRef.current;
       const prepared = prepareExtensionActionWorkspace(
@@ -4127,18 +3843,7 @@ function App({
         pending.result,
         pending.createdNodeIds,
       );
-      pendingWorkspaceCommitRef.current = { kind: "extension", workspace: prepared.workspace };
-      await persistence.save(prepared.workspace);
-      recordHistory(
-        captureWorkspaceHistory(current),
-        captureWorkspaceHistory(prepared.workspace),
-      );
-      workspaceChangedInSessionRef.current = true;
-      automaticOffsiteRevisionRef.current += 1;
-      extensionWorkspaceRevisionRef.current += 1;
-      workspaceRef.current = prepared.workspace;
-      pendingWorkspaceCommitRef.current = null;
-      setWorkspace(prepared.workspace);
+      await persistWorkspaceChange(prepared.workspace, "extension");
       setPendingExtensionProposal(null);
       setActiveView("canvas");
       showAppNotice(t("extensions.proposal.applied"), {
@@ -4146,7 +3851,7 @@ function App({
         run: undoWorkspace,
       });
     } catch (error) {
-      pendingWorkspaceCommitRef.current = null;
+      if (!capsuleOwnerAliveRef.current) return;
       if (
         error instanceof ExtensionChangeProposalError &&
         error.reason === "stale-revision"
@@ -4158,12 +3863,7 @@ function App({
           ? extensionProposalErrorMessage(error)
           : t("extensions.proposal.saveFailed"),
       );
-      void persistence.save(workspaceRef.current).catch(() => {
-        setBackupStatus(t("storage.saveFailed"));
-      });
     } finally {
-      pendingWorkspaceCommitRef.current = null;
-      workspaceMutationBlockedRef.current = false;
       extensionProposalApplyBusyRef.current = false;
     }
   }
@@ -4253,7 +3953,7 @@ function App({
   }
 
   function navigateCanvasHistory(direction: "back" | "forward") {
-    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current || !persistenceReady || editingNodeId !== null || templatePlacement !== null || documentImportPlacementSelecting) return;
+    if (workspaceMutationBlockedRef.current || !capsuleOwnerAliveRef.current || !persistenceReady || editingNodeId !== null || templatePlacement !== null || documentImport.choosingPlacement) return;
     const current = workspaceRef.current;
     const step = traverseCanvasLocations(navigationHistoryRef.current, direction, currentNavigationLocation(), new Set(current.view.canvases.map((item) => item.id)));
     navigationHistoryRef.current = step.history;
@@ -5556,6 +5256,7 @@ function App({
 
   async function createOffsiteSnapshot() {
     if (
+      workspaceMutationBlockedRef.current ||
       selectedOffsiteTargetId === null ||
       offsiteBusy ||
       offsiteConfigRecoveryRequiredRef.current
@@ -5773,6 +5474,59 @@ function App({
     }
   }
 
+  function previewLabels() {
+    return {
+      overlay: t("backup.preview.overlay"),
+      canvas: t("backup.preview.canvas"),
+      unplaced: t("backup.preview.unplaced"),
+      cancel: t("actions.cancel"),
+      added: t("backup.preview.added"),
+      removed: t("backup.preview.removed"),
+      modified: t("backup.preview.modified"),
+      moved: t("backup.preview.moved"),
+      resized: t("backup.preview.resized"),
+      stacking: t("backup.preview.stacking"),
+      beforePosition: t("backup.preview.beforePosition"),
+      unnamed: t("nodes.unnamed"),
+      noContent: t("nodes.noContent"),
+      legendRemoved: t("backup.preview.legendRemoved"),
+      legendModified: t("backup.preview.legendModified"),
+      legendMoved: t("backup.preview.legendMoved"),
+      legendResized: t("backup.preview.legendResized"),
+    };
+  }
+
+  // Publish a different document only after the save or disk swap commits.
+  // A restored snapshot may reuse the same IDs for different objects.
+  function installWorkspaceReplacement(next: WorkspaceSnapshot, boundary: HistoryDirection) {
+    workspaceReplacementGenerationRef.current += 1;
+    publishWorkspaceChange(next);
+    clearHistory(boundary);
+    setEditingNodeId(null);
+    setSearchTerm("");
+    setSearchNavigationOpen(false);
+    setSearchNavigationNodeId(null);
+    setUnnamedOnly(false);
+    setReferenceFilterNodeIds([]);
+    setCanvasPlacementClipboard(null);
+    setPendingCanvasTransfer(null);
+    setPendingCanvasMembershipNodeId(null);
+    setPendingWorkspaceDeletion(null);
+    setCanvasFocusRequest(null);
+    setNodeListFocusNodeId(null);
+    setCanvasNameEditing(false);
+    setCanvasNameDraft(activeWorkspaceCanvas(next).name);
+    setCanvasBookmarksOpen(false);
+    setCanvasBookmarkName("");
+    finishCanvasBookmarkRename();
+    documentImport.discard();
+    setPendingExtensionProposal(null);
+    invalidateSmartReferenceQueue();
+    setRecoveryAvailable(true);
+    setRecoveryStorageProblem(null);
+    setActiveView("canvas");
+  }
+
   async function applyWorkspaceReplacement() {
     const pending = pendingWorkspaceReplacement;
     if (pending === null || !capsuleOwnerAliveRef.current ||
@@ -5784,10 +5538,7 @@ function App({
     capsuleSuspendedRef.current = true;
     skipUnmountFlushRef.current = true;
     setPersistenceReady(false);
-    if (workspaceSaveTimerRef.current !== null) {
-      window.clearTimeout(workspaceSaveTimerRef.current);
-      workspaceSaveTimerRef.current = null;
-    }
+    cancelScheduledWorkspaceSave();
     let resumeCapsule = false;
     try {
       const outcome = await replaceWorkspace({
@@ -5806,25 +5557,7 @@ function App({
             offsiteRecoveryConnectionRef.current = null;
             setOffsiteRecoveryPage(null);
           }
-          workspaceChangedInSessionRef.current = true;
-          automaticOffsiteRevisionRef.current += 1;
-          extensionWorkspaceRevisionRef.current += 1;
-          workspaceReplacementGenerationRef.current += 1;
-          workspaceRef.current = replacementWorkspace;
-          setWorkspace(replacementWorkspace);
-          clearHistory();
-          setWorkspaceReplacementHistoryBoundary("undo");
-          setEditingNodeId(null);
-          setSearchTerm("");
-          setUnnamedOnly(false);
-          setReferenceFilterNodeIds([]);
-          smartReferenceQueueGenerationRef.current += 1;
-          smartReferenceMemoryCacheRef.current.clear();
-          setSmartReferenceTasks([]);
-          setSmartReferenceResult(null);
-          setRecoveryAvailable(true);
-          setRecoveryStorageProblem(null);
-          setActiveView("canvas");
+          installWorkspaceReplacement(replacementWorkspace, "undo");
           const successMessage =
             pending.kind === "recovery"
               ? t("backup.recoverySuccess")
@@ -5860,52 +5593,28 @@ function App({
     }
   }
 
-  async function swapWorkspaceWithRecovery(direction: "undo" | "redo") {
+  async function swapWorkspaceWithRecovery(direction: HistoryDirection) {
     if (
       editingNodeIdRef.current !== null ||
       workspaceMutationBlockedRef.current ||
       workspaceReplacementHistoryBusyRef.current ||
-      workspaceReplacementHistoryBoundaryRef.current !== direction
+      !canSwapWorkspaceHistory(historyTimelineRef.current, direction)
     ) {
       return;
     }
     workspaceReplacementHistoryBusyRef.current = true;
+    cancelScheduledWorkspaceSave();
     capsuleSuspendedRef.current = true;
     workspaceMutationBlockedRef.current = true;
     skipUnmountFlushRef.current = true;
-    workspaceReplacementHistoryBoundaryRef.current = null;
-    syncHistoryAvailability();
+    setWorkspaceReplacementHistoryBoundary(null);
     setPersistenceReady(false);
     try {
       const outcome = await swapWorkspaceRecovery({
         persistence,
         isOwnerAlive: () => capsuleOwnerAliveRef.current,
         publish(next) {
-          workspaceChangedInSessionRef.current = true;
-          automaticOffsiteRevisionRef.current += 1;
-          extensionWorkspaceRevisionRef.current += 1;
-          workspaceReplacementGenerationRef.current += 1;
-          navigationHistoryRef.current = emptyCanvasNavigation();
-          setNavigationAvailability({ back: false, forward: false });
-          setCanvasFocusRequest(null);
-          setTemplatesOpen(false);
-          setTemplatePlacement(null);
-          workspaceRef.current = next;
-          setWorkspace(next);
-          historyTimelineRef.current = emptyWorkspaceHistoryTimeline();
-          editBaselineRef.current = null;
-          setEditingNodeId(null);
-          setSearchTerm("");
-          setUnnamedOnly(false);
-          setReferenceFilterNodeIds([]);
-          smartReferenceQueueGenerationRef.current += 1;
-          smartReferenceMemoryCacheRef.current.clear();
-          setSmartReferenceTasks([]);
-          setSmartReferenceResult(null);
-          setRecoveryAvailable(true);
-          setRecoveryStorageProblem(null);
-          setActiveView("canvas");
-          setWorkspaceReplacementHistoryBoundary(direction === "undo" ? "redo" : "undo");
+          installWorkspaceReplacement(next, direction === "undo" ? "redo" : "undo");
           showAppNotice(
             direction === "undo"
               ? t("backup.replacementUndoSuccess")
@@ -5932,7 +5641,7 @@ function App({
       skipUnmountFlushRef.current = false;
       setPersistenceReady(true);
       if (outcome === "notCommitted") {
-        workspaceReplacementHistoryBoundaryRef.current = direction;
+        setWorkspaceReplacementHistoryBoundary(direction);
         setBackupStatus(t("backup.replacementUndoFailed"));
       } else {
         setBackupStatus(null);
@@ -5943,25 +5652,24 @@ function App({
         capsuleSuspendedRef.current = false;
         void capsuleHost.setReady(true).catch(() => {});
       }
-      if (capsuleOwnerAliveRef.current) syncHistoryAvailability();
     }
   }
 
   async function cancelWorkspaceReplacement() {
-    if (pendingWorkspaceReplacement === null) {
+    if (pendingWorkspaceReplacement === null || workspaceReplacementApplyBusyRef.current) {
       return;
     }
-    if (pendingWorkspaceReplacement.preparedRestoreId !== undefined) {
+    // Remove the confirm action before awaiting native cleanup.
+    setActiveView(pendingWorkspaceReplacement.returnView);
+    setPendingWorkspaceReplacement(null);
+    const { preparedRestoreId } = pendingWorkspaceReplacement;
+    if (preparedRestoreId !== undefined) {
       try {
-        await workspaceSecurity.cancelRestore(
-          pendingWorkspaceReplacement.preparedRestoreId,
-        );
+        await workspaceSecurity.cancelRestore(preparedRestoreId);
       } catch {
         setBackupStatus(t("offsiteBackup.errors.cancelRestore"));
       }
     }
-    setActiveView(pendingWorkspaceReplacement.returnView);
-    setPendingWorkspaceReplacement(null);
   }
 
   async function exportUnreadableData(
@@ -6011,12 +5719,9 @@ function App({
       workspaceChangedInSessionRef.current = true;
       workspaceReplacementGenerationRef.current += 1;
       extensionWorkspaceRevisionRef.current += 1;
-      smartReferenceQueueGenerationRef.current += 1;
-      smartReferenceMemoryCacheRef.current.clear();
+      invalidateSmartReferenceQueue();
       workspaceRef.current = initialWorkspace;
       setWorkspace(initialWorkspace);
-      setSmartReferenceTasks([]);
-      setSmartReferenceResult(null);
       clearHistory();
       setPrimaryStorageProblem(null);
       setConfirmClearUnreadable(false);
@@ -6148,7 +5853,7 @@ function App({
     (analyzingNodeId !== null && embeddingSettings.provider === "local");
   const localLlmTaskRunning =
     preparingLocalLlmModelId !== null ||
-    ((documentImportBusy || (analyzingNodeId !== null && llmSettings.enabled)) &&
+    ((documentImport.analyzing || (analyzingNodeId !== null && llmSettings.enabled)) &&
       localLlmProgress !== null &&
       !["ready", "cancelled", "failed"].includes(localLlmProgress.phase));
   const localModelTaskRunning =
@@ -6313,7 +6018,7 @@ function App({
           <div className="workspace-heading">
             <p className="section-label">{t("workspace.label")}</p>
             <h1>
-              {documentImportPreview !== null
+              {documentImport.preview !== null
                 ? t("documentImport.previewTitle")
                 : pendingWorkspaceReplacement !== null
                 ? t("backup.preview.title")
@@ -6325,7 +6030,7 @@ function App({
 
           {activeView !== "settings" &&
             pendingWorkspaceReplacement === null &&
-            documentImportPreview === null && (
+            documentImport.preview === null && (
             <div className="workspace-actions">
               {activeView === "canvas" && (
                 <div className="canvas-picker" data-testid="canvas-picker">
@@ -6710,7 +6415,7 @@ function App({
                               >
                                 <span>{absoluteIndex + 1}</span>
                                 <strong>
-                                  {nodeFilterLabel(
+                                  {nodeDisplayLabel(
                                     node,
                                     t("nodes.unnamed"),
                                     t("nodes.noContent"),
@@ -6798,7 +6503,7 @@ function App({
                     <option value="">{t("filters.addReference")}</option>
                     {availableReferenceFilterNodes.map((node) => (
                       <option key={node.id} value={node.id}>
-                        {nodeFilterLabel(node, t("nodes.unnamed"), t("nodes.noContent"))}
+                        {nodeDisplayLabel(node, t("nodes.unnamed"), t("nodes.noContent"))}
                       </option>
                     ))}
                   </select>
@@ -6809,7 +6514,7 @@ function App({
                     className="active-reference-filters"
                   >
                     {selectedReferenceFilterNodes.map((node) => {
-                      const label = nodeFilterLabel(
+                      const label = nodeDisplayLabel(
                         node,
                         t("nodes.unnamed"),
                         t("nodes.noContent"),
@@ -6874,7 +6579,7 @@ function App({
               <button
                 className="secondary-button"
                 data-testid="document-import-open"
-                onClick={openDocumentImport}
+                onClick={documentImport.open}
                 type="button"
               >
                 <Upload size={16} />
@@ -6907,98 +6612,50 @@ function App({
               changedOnly
               current={workspace}
               labels={{
+                ...previewLabels(),
                 title: t("extensions.proposal.previewTitle"),
                 source: pendingExtensionProposal.sourceName,
                 before: t("extensions.proposal.before"),
                 after: t("extensions.proposal.after"),
-                overlay: t("backup.preview.overlay"),
-                canvas: t("backup.preview.canvas"),
-                unplaced: t("backup.preview.unplaced"),
-                cancel: t("actions.cancel"),
                 confirm: t("extensions.proposal.apply"),
                 identical: t("extensions.proposal.identical"),
-                added: t("backup.preview.added"),
-                removed: t("backup.preview.removed"),
-                modified: t("backup.preview.modified"),
-                moved: t("backup.preview.moved"),
-                resized: t("backup.preview.resized"),
-                stacking: t("backup.preview.stacking"),
-                beforePosition: t("backup.preview.beforePosition"),
-                unnamed: t("nodes.unnamed"),
-                noContent: t("nodes.noContent"),
                 legendAdded: t("backup.preview.legendAdded"),
-                legendRemoved: t("backup.preview.legendRemoved"),
-                legendModified: t("backup.preview.legendModified"),
-                legendMoved: t("backup.preview.legendMoved"),
-                legendResized: t("backup.preview.legendResized"),
               }}
               onCancel={cancelExtensionProposal}
               onConfirm={() => void confirmExtensionProposal()}
               replacement={pendingExtensionProposal.workspace}
             />
-          ) : documentImportPreview !== null ? (
+          ) : documentImport.preview !== null ? (
             <WorkspaceRestorePreview
               changedOnly
               contextPadding={640}
               current={workspace}
               labels={{
+                ...previewLabels(),
                 title: t("documentImport.previewTitle"),
-                source: documentImportPreview.draft.sourceName,
+                source: documentImport.preview.draft.sourceName,
                 before: t("documentImport.previewBefore"),
                 after: t("documentImport.previewAfter"),
-                overlay: t("backup.preview.overlay"),
-                canvas: t("backup.preview.canvas"),
-                unplaced: t("backup.preview.unplaced"),
-                cancel: t("actions.cancel"),
                 confirm: t("documentImport.confirm"),
                 identical: t("backup.preview.identical"),
-                added: t("backup.preview.added"),
-                removed: t("backup.preview.removed"),
-                modified: t("backup.preview.modified"),
-                moved: t("backup.preview.moved"),
-                resized: t("backup.preview.resized"),
-                stacking: t("backup.preview.stacking"),
-                beforePosition: t("backup.preview.beforePosition"),
-                unnamed: t("nodes.unnamed"),
-                noContent: t("nodes.noContent"),
                 legendAdded: t("documentImport.legendAdded"),
-                legendRemoved: t("backup.preview.legendRemoved"),
-                legendModified: t("backup.preview.legendModified"),
-                legendMoved: t("backup.preview.legendMoved"),
-                legendResized: t("backup.preview.legendResized"),
               }}
-              onCancel={cancelDocumentImportPreview}
-              onConfirm={confirmDocumentImport}
-              replacement={documentImportPreview.workspace}
+              onCancel={documentImport.cancelPreview}
+              onConfirm={documentImport.confirmPreview}
+              replacement={documentImport.preview.workspace}
             />
           ) : pendingWorkspaceReplacement !== null ? (
             <WorkspaceRestorePreview
               current={workspace}
               labels={{
+                ...previewLabels(),
                 title: t("backup.preview.title"),
                 source: pendingWorkspaceReplacement.sourceName,
                 before: t("backup.preview.before"),
                 after: t("backup.preview.after"),
-                overlay: t("backup.preview.overlay"),
-                canvas: t("backup.preview.canvas"),
-                unplaced: t("backup.preview.unplaced"),
-                cancel: t("actions.cancel"),
                 confirm: t("backup.confirmReplace"),
                 identical: t("backup.preview.identical"),
-                added: t("backup.preview.added"),
-                removed: t("backup.preview.removed"),
-                modified: t("backup.preview.modified"),
-                moved: t("backup.preview.moved"),
-                resized: t("backup.preview.resized"),
-                stacking: t("backup.preview.stacking"),
-                beforePosition: t("backup.preview.beforePosition"),
-                unnamed: t("nodes.unnamed"),
-                noContent: t("nodes.noContent"),
                 legendAdded: t("backup.preview.legendAdded"),
-                legendRemoved: t("backup.preview.legendRemoved"),
-                legendModified: t("backup.preview.legendModified"),
-                legendMoved: t("backup.preview.legendMoved"),
-                legendResized: t("backup.preview.legendResized"),
               }}
               onCancel={cancelWorkspaceReplacement}
               onConfirm={() => void applyWorkspaceReplacement()}
@@ -8473,11 +8130,7 @@ function App({
                     ? t("canvases.confirmRemoveNode")
                     : t("canvases.confirmRemoveNodes"),
                 createNode: t("actions.newNode"),
-                codeCopy: contentEnhancementLabels.code.copy,
-                codeLanguages: contentEnhancementLabels.code.languages,
-                codeTruncated: contentEnhancementLabels.code.truncated,
-                extensionLanguage: i18n.language,
-                extensionLabels: builtInExtensionLabels,
+                enhancementLabels: contentEnhancementLabels,
                 content: t("editor.content"),
                 contentPlaceholder: t("editor.contentPlaceholder"),
                 contentProcessor: t("editor.contentProcessor"),
@@ -8506,16 +8159,6 @@ function App({
                 markerSelectionConflict: t("contentMarkers.selectionConflict"),
                 removeMarker: t("contentMarkers.remove"),
                 saveMarkerNote: t("contentMarkers.saveNote"),
-                secretCopy: contentEnhancementLabels.secret.copy,
-                secretHide: contentEnhancementLabels.secret.hide,
-                secretLabel: contentEnhancementLabels.secret.label,
-                secretMasked: contentEnhancementLabels.secret.masked,
-                secretReveal: contentEnhancementLabels.secret.reveal,
-                totpCopy: contentEnhancementLabels.totp.copy,
-                totpGenerating: contentEnhancementLabels.totp.generating,
-                totpInvalid: contentEnhancementLabels.totp.invalid,
-                totpMasked: contentEnhancementLabels.totp.masked,
-                totpRemaining: contentEnhancementLabels.totp.remaining,
                 editNode: t("actions.editNode"),
                 cutNodes: t("canvases.cutPositions"),
                 deleteNode: t("canvases.removeNode"),
@@ -8656,12 +8299,12 @@ function App({
                       onCancel: () => setTemplatePlacement(null),
                       onSelect: placeNodeTemplate,
                     }
-                  : documentImportPlacementSelecting
+                  : documentImport.choosingPlacement
                   ? {
                       cancelLabel: t("actions.cancel"),
                       instruction: t("documentImport.placementInstruction"),
-                      onCancel: cancelDocumentImportPlacement,
-                      onSelect: selectDocumentImportPlacement,
+                      onCancel: documentImport.cancelPlacement,
+                      onSelect: documentImport.selectPlacement,
                     }
                   : null
               }
@@ -8781,7 +8424,7 @@ function App({
             </h2>
             <p>
               {t("canvases.membershipsDescription", {
-                name: nodeFilterLabel(
+                name: nodeDisplayLabel(
                   pendingCanvasMembershipNode,
                   t("nodes.unnamed"),
                   t("nodes.noContent"),
@@ -9172,7 +8815,7 @@ function App({
               const label =
                 node === undefined
                   ? t("smartReference.queue.missingNode")
-                  : nodeFilterLabel(
+                  : nodeDisplayLabel(
                       node,
                       t("nodes.unnamed"),
                       t("nodes.noContent"),
@@ -9257,7 +8900,7 @@ function App({
                       );
                       return source === undefined
                         ? t("nodes.unnamed")
-                        : nodeFilterLabel(
+                        : nodeDisplayLabel(
                             source,
                             t("nodes.unnamed"),
                             t("nodes.noContent"),
@@ -9318,7 +8961,7 @@ function App({
                           <div className="smart-reference-candidate" key={nodeId}>
                             <div>
                               <strong>
-                                {nodeFilterLabel(
+                                {nodeDisplayLabel(
                                   node,
                                   t("nodes.unnamed"),
                                   t("nodes.noContent"),
@@ -9362,7 +9005,7 @@ function App({
                           <div className="smart-reference-candidate" key={nodeId}>
                             <div>
                               <strong>
-                                {nodeFilterLabel(
+                                {nodeDisplayLabel(
                                   node,
                                   t("nodes.unnamed"),
                                   t("nodes.noContent"),
@@ -9421,7 +9064,7 @@ function App({
                         <div className="smart-reference-candidate" key={candidate.nodeId}>
                           <div>
                             <strong>
-                              {nodeFilterLabel(
+                              {nodeDisplayLabel(
                                 candidateNode,
                                 t("nodes.unnamed"),
                                 t("nodes.noContent"),
@@ -9477,7 +9120,7 @@ function App({
                         <div className="smart-reference-candidate" key={related.nodeId}>
                           <div>
                             <strong>
-                              {nodeFilterLabel(
+                              {nodeDisplayLabel(
                                 relatedNode,
                                 t("nodes.unnamed"),
                                 t("nodes.noContent"),
@@ -9517,11 +9160,9 @@ function App({
         </div>
       )}
 
-      {documentImportOpen && (
+      {documentImport.dialogOpen && (
         <DocumentImportDialog
-          busy={documentImportBusy}
-          draft={documentImportDraft}
-          error={documentImportError}
+          {...documentImport.dialog}
           labels={{
             title: t("documentImport.title"),
             description: t("documentImport.description"),
@@ -9554,22 +9195,6 @@ function App({
             placementSelected: (x, y) =>
               t("documentImport.placementSelected", { x, y }),
           }}
-          onAnalyze={() => void analyzeDocumentImport()}
-          onCancel={() => {
-            discardDocumentImport();
-          }}
-          onChooseFile={() => void chooseDocumentImportFile()}
-          onChooseExternalDraft={() => void chooseExternalDocumentImportDraft()}
-          onChoosePlacement={chooseDocumentImportPlacement}
-          onPreview={previewDocumentImport}
-          onSourceNameChange={setDocumentImportSourceName}
-          onSourceTextChange={setDocumentImportSourceText}
-          onUpdateCandidate={updateDocumentImportCandidate}
-          loadingExternalDraft={documentImportExternalLoading}
-          progress={documentImportProgress}
-          placement={documentImportPlacement}
-          sourceName={documentImportSourceName}
-          sourceText={documentImportSourceText}
         />
       )}
 

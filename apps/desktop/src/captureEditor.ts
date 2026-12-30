@@ -235,17 +235,22 @@ export class CaptureEditor {
     this.polling = true;
     const selected = this.state.record;
     const version = this.version;
+    const stillSelected = () =>
+      this.state.record === selected && this.version === version && !this.state.busy;
     try {
       const summaries = await this.bridge.list();
+      if (!stillSelected()) return;
       this.update({ summaries });
       if (selected === null || this.savedVersion !== version || this.saving !== null ||
         selected.state === "draft" || this.submitting.has(selected.id)) return;
       const current = await this.bridge.get(selected.id);
-      if (current !== null && this.state.record === selected && this.version === version && !this.state.busy) {
+      if (current !== null && stillSelected()) {
         this.select(current);
       }
     } catch {
-      this.update({ notice: "capture.refreshFailed" });
+      if (stillSelected() && this.state.local !== "failed") {
+        this.update({ notice: "capture.refreshFailed" });
+      }
     } finally {
       this.polling = false;
     }
