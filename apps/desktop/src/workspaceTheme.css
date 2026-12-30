@@ -1,0 +1,53 @@
+/* The canvas, chrome and reading surfaces share a palette. No workspace data
+   or theme preference is written by these presentation rules. */
+:root {
+  --rail: #f6f8f8;
+  --bar: #fff;
+  --canvas: #f8faf9;
+  --tile: #fff;
+  --tile-top: #f9fbfa;
+  --field: #f3f6f5;
+  --hover: #e9efed;
+  --line: #dfe6e3;
+  --stroke: #d0dbd7;
+  --ink: #1c2b29;
+  --body-ink: #425751;
+  --quiet: #62736e;
+  --accent: #13775e;
+  --accent-soft: #def1e9;
+  --solid: #16765f;
+  --on-solid: #fff;
+  --grid-dot: #c9d7d1;
+  --map-mask: rgb(244 249 247 / 70%);
+  --art-sun: #d38644;
+  --art-mint: #5890c3;
+  --illustration-top: #eefaf5;
+  --illustration-bottom: #b5e5d0;
+  --shadow: 0 1px 3px #12281e09, 0 5px 18px #12281e0a;
+}
+
+:root[data-theme="starry-dark"] {
+  --rail: #161821;
+  --bar: #14161e;
+  --canvas: #10121a;
+  --tile: #1d202b;
+  --tile-top: #242736;
+  --field: #1c1f29;
+  --hover: #272a38;
+  --line: #2a2d3a;
+  --stroke: #363a4c;
+  --ink: #f1f2fa;
+  --body-ink: #c2c6d7;
+  --quiet: #959bb1;
+  --accent: #b7adff;
+  --accent-soft: #302c4d;
+  --solid: #b2a5ff;
+  --on-solid: #201a3c;
+  --grid-dot: #303340;
+  --map-mask: rgb(16 18 26 / 65%);
+  --art-sun: #f5b979;
+  --art-mint: #68cfbe;
+  --illustration-top: #443c71;
+  --illustration-bottom: #252442;
+  --shadow: 0 1px 4px #0002, 0 5px 18px #0002;
+}

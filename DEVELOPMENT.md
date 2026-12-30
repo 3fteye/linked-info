@@ -77,6 +77,12 @@ flowchart LR
 
 节点引用是有方向的。两个节点之间的专属信息应放入第三个普通关系节点，由关系节点同时引用所有参与方。多引用筛选使用 AND 语义。
 
+### 视图、位置与关系
+
+[功能地图](docs/workspace-interactions.md) 按用户意图列出视图入口和事务边界。`WorkspaceSidebar` 组织全局节点库、智能引用任务、画布与录入工具。`NodeLibrary` 只挂载当前页的列表内容宿主，使用全工作区的 ID 索引定位跨页搜索结果。`NodeInspector` 在列表与画布中共用，关系浏览路径只保存节点 ID，摘要复用 `nodePreview.ts` 的脱敏边界。浏览不会改变节点数据或创建画布位置。
+
+`workspaceDirectory.ts` 从工作区构造节点和双向引用索引。画布的 `references` 仅用于当前画布的路径、命中和排版。引用变更由宿主根据源、目标和动作在最新工作区上提交，避免用局部连线集合替换全局引用。画布选区操作留在 React Flow 内，位置归属使用现有画布成员索引，放置与永久删除沿用各自的历史事务。
+
 ### 工作区文档与历史
 
 - 本机存储和可移植导出各自校验外层结构。TypeScript 的 `workspaceDocument.ts` 统一选择 v1–v6 读取器并在写入时补齐 v6 的空字段。Rust 的 `workspace_file/document.rs` 独立校验、迁移并产生规范的本机文档。两端都用 `fixtures/workspace-contract.json` 核对存储和导入路径。

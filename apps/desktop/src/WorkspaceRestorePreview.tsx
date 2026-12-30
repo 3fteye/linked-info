@@ -1,7 +1,7 @@
+import CanvasControls, { useCanvasControlLabels } from "./CanvasControls";
 import {
   Background,
   BackgroundVariant,
-  Controls,
   Handle,
   MarkerType,
   MiniMap,
@@ -701,6 +701,8 @@ export default function WorkspaceRestorePreview({
     [current, replacement, viewComparison],
   );
 
+  const controlLabels = useCanvasControlLabels();
+
   return (
     <section
       className="restore-preview-canvas"
@@ -708,6 +710,7 @@ export default function WorkspaceRestorePreview({
       data-testid="workspace-restore-preview"
     >
       <ReactFlow<RestoreFlowNode, Edge>
+        ariaLabelConfig={controlLabels}
         key={selectedCanvasId}
         colorMode="light"
         deleteKeyCode={null}
@@ -725,23 +728,10 @@ export default function WorkspaceRestorePreview({
         proOptions={{ hideAttribution: true }}
         zoomOnDoubleClick={false}
       >
-        <Background
-          color="#d0d8d2"
-          gap={24}
-          id="restore-minor-grid"
-          lineWidth={1}
-          variant={BackgroundVariant.Lines}
-        />
-        <Background
-          color="#aebbb2"
-          gap={120}
-          id="restore-major-grid"
-          lineWidth={1.2}
-          variant={BackgroundVariant.Lines}
-        />
+        <Background color="var(--grid-dot)" gap={24} size={1.05} variant={BackgroundVariant.Dots} />
         <MiniMap
           className="graph-minimap"
-          maskColor="rgb(245 247 245 / 72%)"
+          maskColor="var(--map-mask)"
           nodeColor={(node) => {
             const status = (node.data as PreviewNodeData).status;
             if (status === "added") return "#bfe6cb";
@@ -753,7 +743,7 @@ export default function WorkspaceRestorePreview({
           pannable
           zoomable
         />
-        <Controls className="graph-controls" position="bottom-left" showInteractive={false} />
+        <CanvasControls />
         <Panel className="restore-preview-panel" position="top-center">
           <div className="restore-preview-heading">
             <div>

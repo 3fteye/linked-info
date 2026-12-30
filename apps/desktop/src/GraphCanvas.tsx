@@ -1,7 +1,9 @@
+import type { ReferenceChange, WorkspaceDirectory } from "./workspaceDirectory";
+import CanvasControls, { useCanvasControlLabels } from "./CanvasControls";
+import { CanvasIllustration } from "./CanvasIllustration";
 import {
   Background,
   BackgroundVariant,
-  Controls,
   getViewportForBounds,
   Handle,
   MiniMap,
@@ -28,9 +30,11 @@ import {
   Filter,
   GripVertical,
   Keyboard,
+  Library,
   LayoutGrid,
   Link2,
   Maximize2,
+  PanelRightOpen,
   Pencil,
   Plus,
   Redo2,
@@ -80,11 +84,7 @@ import type {
   SmartArrangementSizeMode,
 } from "./canvasAutoLayout";
 import {
-  appendExistingNodeReference,
-  appendNodeReference,
-  availableReferenceTargets,
   referenceSearchCommand,
-  referenceTargetCreationName,
   shouldCreateMissingReferenceTarget,
 } from "./referenceSearch";
 import {
@@ -214,6 +214,8 @@ interface InformationNodeData extends Record<string, unknown> {
   onCopyCodeSource: ((containsSensitive: boolean) => Promise<void>) | null;
   onCopyDerivedSecret: ((value: string) => Promise<void>) | null;
   copyTitleLabel: string;
+  inspectLabel: string;
+  onInspect: (nodeId: string) => void;
   onCopyTitle: (title: string) => Promise<void>;
   onNameChange: (nodeId: string, name: string) => boolean;
   onFitNodeContent: (nodeId: string) => void;
@@ -298,6 +300,13 @@ interface GraphLabels {
   editNode: string;
   cutNodes: string;
   empty: string;
+  emptyHint: string;
+  inspect: string;
+  selectionCount: (count: number) => string;
+  arrangeSelection: string;
+  moveSelection: string;
+  addExisting: string;
+  firstNode: string;
   noMatches: string;
   moveToCanvas: string;
   pasteNodes: string;
@@ -379,7 +388,9 @@ interface GraphCanvasProps {
     onCancel: () => void;
     onSelect: (position: { x: number; y: number }) => void;
   } | null;
+  onOpenLibrary: () => void;
   onAnalyzeNodes: (nodeIds: string[]) => void;
+  onInspect: (nodeId: string) => void;
   onBrowseNodeCanvases: (nodeId: string) => void;
   onCreateNode: (position: { x: number; y: number }) => void;
   onCreateReferencedNode: (
@@ -395,7 +406,7 @@ interface GraphCanvasProps {
   onClearNodeFilters: () => void;
   onDeleteNodes: (nodeIds: string[]) => void;
   onEditNode: (nodeId: string) => void;
-  onLayoutChange: (layout: NodeLayout[]) => void;
+  onLayoutChange: (layout: NodeLayout[], viewport?: CanvasViewport) => void;
   onPasteNodes: (position: { x: number; y: number }) => void;
   onNodeCommit: (nodeId: string) => void;
   onNodeContentChange: (nodeId: string, content: string) => void;
@@ -414,7 +425,9 @@ interface GraphCanvasProps {
   onManagedExtensionAction: ManagedExtensionActionInvoker;
   onNodeBringToFront: (nodeId: string) => void;
   onNodeNameChange: (nodeId: string, name: string) => boolean;
-  onReferencesChange: (references: NodeReference[]) => void;
+  directory: WorkspaceDirectory;
+  onBrowseRelated: (nodeId: string) => void;
+  onReferenceChange: (change: ReferenceChange) => void;
   onRedo: () => void;
   onRequestCanvasTransfer: (
     nodeIds: string[],
@@ -467,6 +480,8 @@ interface ReferenceSearchState {
 }
 
 export function InformationNodeCard({
+  width,
+  height,
   id,
   data,
   selected,
@@ -562,20 +577,14 @@ export function InformationNodeCard({
     wasEditingRef.current = data.editing;
   }, [data.content, data.editing, data.name]);
 
+  // React Flow hides a newly mounted node until its first measurement.
+  // Re-sizing an editor must not move focus back from its text area.
+  const measured = Boolean(width && height);
   useLayoutEffect(() => {
-    if (!data.editing) {
-      return;
+    if (data.editing && measured && !nodeRef.current?.contains(document.activeElement)) {
+      nameInputRef.current?.focus({ preventScroll: true });
     }
-
-    nameInputRef.current?.focus({ preventScroll: true });
-    const focusTimer = window.setTimeout(() => {
-      const nodeElement = nodeRef.current;
-      if (nodeElement === null || !nodeElement.contains(document.activeElement)) {
-        nameInputRef.current?.focus({ preventScroll: true });
-      }
-    }, 0);
-    return () => window.clearTimeout(focusTimer);
-  }, [data.editing]);
+  }, [data.editing, measured]);
 
   useLayoutEffect(() => {
     const body = nodeBodyRef.current;
@@ -871,6 +880,15 @@ export function InformationNodeCard({
             <Link2 aria-hidden="true" size={14} />
             <strong data-unnamed={data.name === null}>{data.name ?? data.unnamedLabel}</strong>
           </>
+        )}
+        {!data.editing && (
+          <button className="nodrag nowheel graph-node-inspect" type="button"
+            aria-label={data.inspectLabel} title={data.inspectLabel} data-testid="node-inspect"
+            disabled={!data.interactive} onPointerDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onClick={(event) => { event.stopPropagation(); data.onInspect(id); }}>
+            <PanelRightOpen size={14} aria-hidden="true" />
+          </button>
         )}
         <button
           aria-label={data.copyTitleLabel}
@@ -1239,6 +1257,38 @@ const maximumFitContentNodeHeight = 1_200;
 const defaultAutomaticNodeWidth = 270;
 const defaultAutomaticNodeHeight = 92;
 
+function rectangleBounds(nodes: readonly CanvasRectangle[]) {
+  let x = Infinity;
+  let y = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const node of nodes) {
+    x = Math.min(x, node.x);
+    y = Math.min(y, node.y);
+    right = Math.max(right, node.x + node.width);
+    bottom = Math.max(bottom, node.y + node.height);
+  }
+  return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) };
+}
+
+// Keep the current view when it already contains the arranged selection.
+// The worker has geometry even for nodes React Flow has virtualized away.
+function arrangedViewport(
+  nodes: readonly CanvasRectangle[],
+  viewport: CanvasViewport,
+  canvas: DOMRect,
+): CanvasViewport | undefined {
+  const bounds = rectangleBounds(nodes);
+  const left = viewport.x + bounds.x * viewport.zoom;
+  const top = viewport.y + bounds.y * viewport.zoom;
+  if (left >= 0 && top >= 0 &&
+      left + bounds.width * viewport.zoom <= canvas.width &&
+      top + bounds.height * viewport.zoom <= canvas.height) return undefined;
+  return getViewportForBounds(
+    bounds, canvas.width, canvas.height, minimumCanvasZoom, viewport.zoom, 0.2,
+  );
+}
+
 function flowNodeWidth(node: InformationFlowNode): number {
   const styledWidth = node.style?.width;
   return (
@@ -1294,7 +1344,7 @@ function isCanvasShortcutBlockedTarget(target: EventTarget | null): boolean {
   }
   return (
     element.closest(
-      "button, select, option, a, [role='dialog'], [role='menu'], [role='listbox']",
+      ".node-inspector, .smart-reference-queue, button, select, option, a, [role='dialog'], [role='menu'], [role='listbox']",
     ) !== null
   );
 }
@@ -1339,7 +1389,9 @@ export default function GraphCanvas({
   unmatchedNodeOpacity,
   labels,
   pointSelection = null,
+  onOpenLibrary,
   onAnalyzeNodes,
+  onInspect,
   onBrowseNodeCanvases,
   onCreateNode,
   onCreateReferencedNode,
@@ -1358,7 +1410,9 @@ export default function GraphCanvas({
   onManagedExtensionAction,
   onNodeBringToFront,
   onNodeNameChange,
-  onReferencesChange,
+  directory,
+  onBrowseRelated,
+  onReferenceChange,
   onRedo,
   onRequestCanvasTransfer,
   onToggleReferenceFilter,
@@ -1385,11 +1439,10 @@ export default function GraphCanvas({
   nodesRef.current = nodes;
   const editingNodeIdRef = useRef(editingNodeId);
   editingNodeIdRef.current = editingNodeId;
-  const referencesRef = useRef(references);
   const onLayoutChangeRef = useRef(onLayoutChange);
   onLayoutChangeRef.current = onLayoutChange;
-  const onReferencesChangeRef = useRef(onReferencesChange);
-  onReferencesChangeRef.current = onReferencesChange;
+  const onReferenceChangeRef = useRef(onReferenceChange);
+  onReferenceChangeRef.current = onReferenceChange;
   const [flowInstance, setFlowInstance] =
     useState<ReactFlowInstance<InformationFlowNode, Edge> | null>(null);
   const lastWorkspaceViewportRef = useRef<CanvasViewport | null>(viewport);
@@ -1638,17 +1691,8 @@ export default function GraphCanvas({
 
   const applyReferenceRemoval = useCallback(
     (sourceNodeId: string, targetNodeId: string) => {
-      const next = referencesRef.current.filter(
-        (reference) =>
-          reference.sourceNodeId !== sourceNodeId ||
-          reference.targetNodeId !== targetNodeId,
-      );
-      if (next.length === referencesRef.current.length) {
-        return;
-      }
-      referencesRef.current = next;
       setSelectedReferenceId(null);
-      onReferencesChangeRef.current(next);
+      onReferenceChangeRef.current({ kind: "remove", sourceNodeId, targetNodeId });
     },
     [],
   );
@@ -1833,7 +1877,11 @@ export default function GraphCanvas({
         );
       }
       if (nextLayout !== layoutRef.current) {
-        onLayoutChange(nextLayout);
+        const canvas = containerRef.current?.getBoundingClientRect();
+        const nextViewport = canvas && flowInstance && result.nodes.length > 0
+          ? arrangedViewport(result.nodes, flowInstance.getViewport(), canvas)
+          : undefined;
+        onLayoutChange(nextLayout, nextViewport);
       }
       setSmartArrangement(null);
     } catch {
@@ -1852,6 +1900,7 @@ export default function GraphCanvas({
     }
   }, [
     canvasRectangles,
+    flowInstance,
     labels.arrangementFailed,
     onLayoutChange,
     references,
@@ -1868,23 +1917,14 @@ export default function GraphCanvas({
       ) {
         return;
       }
-      let left = Number.POSITIVE_INFINITY;
-      let top = Number.POSITIVE_INFINITY;
-      let right = Number.NEGATIVE_INFINITY;
-      let bottom = Number.NEGATIVE_INFINITY;
-      for (const node of nodesToFrame) {
-        left = Math.min(left, node.position.x);
-        top = Math.min(top, node.position.y);
-        right = Math.max(right, node.position.x + flowNodeWidth(node));
-        bottom = Math.max(bottom, node.position.y + flowNodeHeight(node));
-      }
+      const bounds = rectangleBounds(nodesToFrame.map((node) => ({
+        id: node.id,
+        ...node.position,
+        width: flowNodeWidth(node),
+        height: flowNodeHeight(node),
+      })));
       const nextViewport = getViewportForBounds(
-        {
-          height: Math.max(1, bottom - top),
-          width: Math.max(1, right - left),
-          x: left,
-          y: top,
-        },
+        bounds,
         canvasBounds.width,
         canvasBounds.height,
         minimumCanvasZoom,
@@ -1914,31 +1954,6 @@ export default function GraphCanvas({
       width: Math.max(1, bounds?.width ?? 1),
     };
   }, []);
-
-  useEffect(() => {
-    if (
-      focusRequest === null ||
-      handledFocusRequestTokenRef.current === focusRequest.token
-    ) {
-      return;
-    }
-    const requestedNodeIds = new Set(focusRequest.nodeIds);
-    const targets = flowNodesRef.current.filter((node) =>
-      requestedNodeIds.has(node.id),
-    );
-    if (targets.length === 0) {
-      return;
-    }
-    handledFocusRequestTokenRef.current = focusRequest.token;
-    setSelectedReferenceId(null);
-    setFlowNodes((current) =>
-      current.map((node) => ({
-        ...node,
-        selected: requestedNodeIds.has(node.id),
-      })),
-    );
-    frameCanvasNodes(targets, targets.length === 1 ? 1.4 : 1);
-  }, [focusRequest, flowNodes, frameCanvasNodes, setFlowNodes]);
 
   const openIncomingReferenceBrowser = useCallback(
     (
@@ -2051,10 +2066,6 @@ export default function GraphCanvas({
   };
 
   useEffect(() => {
-    referencesRef.current = references;
-  }, [references]);
-
-  useEffect(() => {
     if (
       selectedReferenceId !== null &&
       !references.some(
@@ -2141,34 +2152,6 @@ export default function GraphCanvas({
     [nodes],
   );
 
-  const referencedNodesBySource = useMemo(() => {
-    const result = new Map<string, InformationNode[]>();
-    for (const reference of references) {
-      const targetNode = nodesById.get(reference.targetNodeId);
-      if (targetNode === undefined) {
-        continue;
-      }
-      const referencedNodes = result.get(reference.sourceNodeId) ?? [];
-      referencedNodes.push(targetNode);
-      result.set(reference.sourceNodeId, referencedNodes);
-    }
-    return result;
-  }, [nodesById, references]);
-
-  const incomingNodesByTarget = useMemo(() => {
-    const result = new Map<string, InformationNode[]>();
-    for (const reference of references) {
-      const sourceNode = nodesById.get(reference.sourceNodeId);
-      if (sourceNode === undefined) {
-        continue;
-      }
-      const incomingNodes = result.get(reference.targetNodeId) ?? [];
-      incomingNodes.push(sourceNode);
-      result.set(reference.targetNodeId, incomingNodes);
-    }
-    return result;
-  }, [nodesById, references]);
-
   const incomingReferenceBrowserTarget =
     incomingReferenceBrowser === null
       ? undefined
@@ -2178,7 +2161,7 @@ export default function GraphCanvas({
       return [];
     }
     const query = normalizeNodeName(incomingReferenceBrowser.query);
-    return [...(incomingNodesByTarget.get(incomingReferenceBrowser.targetNodeId) ?? [])]
+    return directory.related(directory.incoming.get(incomingReferenceBrowser.targetNodeId))
       .filter(
         (node) =>
           query.length === 0 ||
@@ -2192,7 +2175,7 @@ export default function GraphCanvas({
         ),
       );
   }, [
-    incomingNodesByTarget,
+    directory,
     incomingReferenceBrowser,
     labels.noContent,
     labels.unnamed,
@@ -2248,14 +2231,15 @@ export default function GraphCanvas({
 
   const focusIncomingReferenceSource = useCallback(
     (nodeId: string) => {
+      setIncomingReferenceBrowser(null);
       if (!nodesById.has(nodeId)) {
+        onBrowseRelated(nodeId);
         return;
       }
-      setIncomingReferenceBrowser(null);
       setNavigationFocusNodeId(nodeId);
       onNodeBringToFront(nodeId);
     },
-    [nodesById, onNodeBringToFront],
+    [nodesById, onNodeBringToFront, onBrowseRelated],
   );
 
   useEffect(() => {
@@ -2268,6 +2252,37 @@ export default function GraphCanvas({
       setNavigationFocusNodeId(null);
     }
   }, [filteredNodeIds]);
+
+  useEffect(() => {
+    if (
+      focusRequest === null ||
+      handledFocusRequestTokenRef.current === focusRequest.token
+    ) {
+      return;
+    }
+    const requestedNodeIds = new Set(focusRequest.nodeIds);
+    const targets = flowNodesRef.current.filter((node) =>
+      requestedNodeIds.has(node.id),
+    );
+    if (targets.length === 0 || flowInstance === null) {
+      return;
+    }
+    handledFocusRequestTokenRef.current = focusRequest.token;
+    // A relationship can lead outside the current search. Reuse the incoming
+    // browser's temporary reveal without counting this node as a search hit.
+    if (targets.length === 1 && filteredOutNodeIdSet.has(targets[0].id)) {
+      setNavigationFocusNodeId(targets[0].id);
+      return;
+    }
+    setSelectedReferenceId(null);
+    setFlowNodes((current) =>
+      current.map((node) => ({
+        ...node,
+        selected: requestedNodeIds.has(node.id),
+      })),
+    );
+    frameCanvasNodes(targets, targets.length === 1 ? 1.4 : 1);
+  }, [focusRequest, filteredOutNodeIdSet, flowInstance, flowNodes, frameCanvasNodes, setFlowNodes]);
 
   useEffect(() => {
     if (navigationFocusNodeId === null) {
@@ -2307,13 +2322,13 @@ export default function GraphCanvas({
     }
     if (
       incomingReferenceBrowserTarget === undefined ||
-      (incomingNodesByTarget.get(incomingReferenceBrowser.targetNodeId)?.length ??
+      (directory.incoming.get(incomingReferenceBrowser.targetNodeId)?.size ??
         0) === 0
     ) {
       setIncomingReferenceBrowser(null);
     }
   }, [
-    incomingNodesByTarget,
+    directory,
     incomingReferenceBrowser,
     incomingReferenceBrowserTarget,
   ]);
@@ -2442,29 +2457,30 @@ export default function GraphCanvas({
     }),
     [movingCurvesByFilteredState, selectedReferenceId],
   );
-  const selectedNodeBoundary = useMemo(
-    () =>
-      selectedCanvasNodeBoundary(
-        flowNodes.map((node) => ({
-          height: flowNodeHeight(node),
-          hidden: node.hidden === true || filteredOutNodeIdSet.has(node.id),
-          id: node.id,
-          selected: node.selected === true,
-          width: flowNodeWidth(node),
-          x: node.position.x,
-          y: node.position.y,
-        })),
-      ),
-    [filteredOutNodeIdSet, flowNodes],
-  );
+  const selection = useMemo(() => {
+    const ids: string[] = [];
+    const geometry = flowNodes.map((node) => {
+      const hidden = node.hidden === true || filteredOutNodeIdSet.has(node.id);
+      if (node.selected && !hidden && node.selectable !== false) ids.push(node.id);
+      return {
+        height: flowNodeHeight(node),
+        hidden,
+        id: node.id,
+        selected: node.selected === true,
+        width: flowNodeWidth(node),
+        x: node.position.x,
+        y: node.position.y,
+      };
+    });
+    return { ids, boundary: selectedCanvasNodeBoundary(geometry) };
+  }, [filteredOutNodeIdSet, flowNodes]);
+  const selectedNodeBoundary = selection.boundary;
 
   const referenceSearchCandidates = useMemo(() => {
     if (referenceSearch === null) {
       return [];
     }
-    return availableReferenceTargets(
-      nodes,
-      references,
+    return directory.targets(
       referenceSearch.sourceNodeId,
       referenceSearch.selectedTargetNodeIds,
       referenceSearch.query,
@@ -2476,17 +2492,16 @@ export default function GraphCanvas({
   }, [
     labels.noContent,
     labels.unnamed,
-    nodes,
+    directory,
     referenceSearch,
-    references,
   ]);
 
   const referenceSearchCreationName = useMemo(() => {
     if (referenceSearch === null || referenceSearchCandidates.length > 0) {
       return null;
     }
-    return referenceTargetCreationName(nodes, referenceSearch.query);
-  }, [nodes, referenceSearch, referenceSearchCandidates.length]);
+    return directory.creationName(referenceSearch.query);
+  }, [directory, referenceSearch, referenceSearchCandidates.length]);
 
   useEffect(() => {
     if (
@@ -2511,8 +2526,10 @@ export default function GraphCanvas({
       return nodes.map((node, index) => {
         const savedLayout = layoutByNode.get(node.id);
         const currentNode = currentById.get(node.id);
-        const referencedNodes = referencedNodesBySource.get(node.id) ?? [];
-        const incomingNodes = incomingNodesByTarget.get(node.id) ?? [];
+        const targets = directory.outgoing.get(node.id);
+        const sources = directory.incoming.get(node.id);
+        const referencedNodes = directory.related(targets);
+        const incomingCount = sources?.size ?? 0;
         const interactive = !filteredOutNodeIdSet.has(node.id);
         const manualWidth = savedLayout?.width !== undefined;
         const manualHeight = savedLayout?.height !== undefined;
@@ -2573,12 +2590,8 @@ export default function GraphCanvas({
           data: {
             name: node.name,
             content: renderedContent,
-            directIncomingNodeIds: (incomingNodesByTarget.get(node.id) ?? []).map(
-              (related) => related.id,
-            ),
-            directOutgoingNodeIds: (referencedNodesBySource.get(node.id) ?? []).map(
-              (related) => related.id,
-            ),
+            directIncomingNodeIds: Array.from(sources ?? []),
+            directOutgoingNodeIds: Array.from(targets ?? []),
             contentFullyRendered,
             contentTruncated: renderedContent !== node.content,
             contentProcessorId,
@@ -2610,9 +2623,9 @@ export default function GraphCanvas({
             nameConflictLabel: labels.nameConflict,
             nameLabel: labels.name,
             namePlaceholder: labels.namePlaceholder,
-            incomingReferenceCount: incomingNodes.length,
+            incomingReferenceCount: incomingCount,
             incomingReferencesLabel: labels.incomingReferences(
-              incomingNodes.length,
+              incomingCount,
             ),
             referencedTargets: referencedNodes
               .map((target) => ({
@@ -2651,6 +2664,8 @@ export default function GraphCanvas({
             onCopyDerivedSecret:
               onCopySecret === null ? null : copyTextAsSecret,
             copyTitleLabel: labels.copyTitle,
+            inspectLabel: labels.inspect,
+            onInspect,
             onCopyTitle: copyTitle,
             onNameChange: onNodeNameChange,
             onFitNodeContent: fitNodeContent,
@@ -2680,7 +2695,7 @@ export default function GraphCanvas({
     filteredOutNodeIdSet,
     hiddenNodeIdSet,
     fitNodeContent,
-    incomingNodesByTarget,
+    directory,
     labels,
     layoutByNode,
     nameConflictNodeIds,
@@ -2692,12 +2707,11 @@ export default function GraphCanvas({
     onManagedExtensionAction,
     onCopySecret,
     onNodeNameChange,
+    onInspect,
     openIncomingReferenceBrowser,
     onToggleReferenceFilter,
     removeReference,
     referenceFilterNodeIdSet,
-    referencedNodesBySource,
-    removeReference,
     setFlowNodes,
     sensitiveCodeContentByNodeId,
     stackOrderByNode,
@@ -2767,6 +2781,7 @@ export default function GraphCanvas({
 
   useEffect(() => {
     const handleCanvasShortcut = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest(".node-inspector, .smart-reference-queue")) return;
       const key = event.key.toLowerCase();
       const canvasTransientControlFocused =
         key === "escape" &&
@@ -2966,13 +2981,8 @@ export default function GraphCanvas({
         ) {
           event.preventDefault();
           event.stopPropagation();
-          const nextReferences = references.filter(
-            (reference) => referenceCurveId(reference) !== selectedReferenceId,
-          );
-          if (nextReferences.length !== references.length) {
-            referencesRef.current = nextReferences;
-            onReferencesChange(nextReferences);
-          }
+          const edge = references.find((item) => referenceCurveId(item) === selectedReferenceId);
+          if (edge) onReferenceChange({ ...edge, kind: "remove" });
           setSelectedReferenceId(null);
         }
       }
@@ -2995,7 +3005,7 @@ export default function GraphCanvas({
     onEditNode,
     onPasteNodes,
     onRedo,
-    onReferencesChange,
+    onReferenceChange,
     onUndo,
     pendingDeletionNodeIds.length,
     references,
@@ -3058,39 +3068,13 @@ export default function GraphCanvas({
         return;
       }
 
-      const currentReferences = referencesRef.current;
-      const nextReferences = appendExistingNodeReference(
-        nodes,
-        currentReferences,
-        connection.source,
-        connection.target,
-      );
-      if (nextReferences !== currentReferences) {
-        referencesRef.current = nextReferences;
-        onReferencesChange(nextReferences);
-      }
+      onReferenceChange({
+        kind: "add",
+        sourceNodeId: connection.source,
+        targetNodeId: connection.target,
+      });
     },
-    [filteredOutNodeIdSet, nodes, onReferencesChange],
-  );
-
-  const appendReference = useCallback(
-    (sourceNodeId: string, targetNodeId: string) => {
-      if (filteredOutNodeIdSet.has(sourceNodeId)) {
-        return;
-      }
-      const currentReferences = referencesRef.current;
-      const nextReferences = appendExistingNodeReference(
-        nodes,
-        currentReferences,
-        sourceNodeId,
-        targetNodeId,
-      );
-      if (nextReferences !== currentReferences) {
-        referencesRef.current = nextReferences;
-        onReferencesChange(nextReferences);
-      }
-    },
-    [filteredOutNodeIdSet, nodes, onReferencesChange],
+    [filteredOutNodeIdSet, onReferenceChange],
   );
 
   const chooseReferenceSearchTarget = useCallback(
@@ -3101,7 +3085,7 @@ export default function GraphCanvas({
       if (filteredOutNodeIdSet.has(referenceSearch.sourceNodeId)) {
         return;
       }
-      appendReference(referenceSearch.sourceNodeId, targetNodeId);
+      onReferenceChange({ kind: "add", sourceNodeId: referenceSearch.sourceNodeId, targetNodeId });
       if (closeAfterSelection) {
         setReferenceSearch(null);
         return;
@@ -3116,7 +3100,7 @@ export default function GraphCanvas({
         ],
       });
     },
-    [appendReference, filteredOutNodeIdSet, referenceSearch],
+    [onReferenceChange, filteredOutNodeIdSet, referenceSearch],
   );
 
   const createReferenceSearchTarget = useCallback(
@@ -3136,11 +3120,6 @@ export default function GraphCanvas({
       if (nodeId === null) {
         return;
       }
-      referencesRef.current = appendNodeReference(
-        referencesRef.current,
-        referenceSearch.sourceNodeId,
-        nodeId,
-      );
       setReferenceSearch(null);
     },
     [
@@ -3596,12 +3575,14 @@ export default function GraphCanvas({
   const emptyStateLabel =
     nodes.length === 0
       ? labels.empty
-      : filteredNodeIds.size === 0
+      : filteredNodeIds.size === 0 && navigationFocusNodeId === null && editingNodeId === null
         ? labels.noMatches
         : null;
   const pendingDeletionNodes = pendingDeletionNodeIds
     .map((nodeId) => nodes.find((node) => node.id === nodeId))
     .filter((node): node is InformationNode => node !== undefined);
+
+  const controlLabels = useCanvasControlLabels();
 
   return (
     <div
@@ -3621,6 +3602,7 @@ export default function GraphCanvas({
     >
       <TotpSecondClockProvider>
         <ReactFlow<InformationFlowNode, Edge>
+        ariaLabelConfig={controlLabels}
         colorMode={appearanceTheme === "starry-dark" ? "dark" : "light"}
         deleteKeyCode={["Backspace", "Delete"]}
         edges={noFlowEdges}
@@ -3776,35 +3758,18 @@ export default function GraphCanvas({
             />
           )}
         </ViewportPortal>
-        <Background
-          color={appearanceTheme === "starry-dark" ? "#18243d" : "#d0d8d2"}
-          gap={24}
-          id="minor-grid"
-          lineWidth={1}
-          variant={BackgroundVariant.Lines}
-        />
-        <Background
-          color={appearanceTheme === "starry-dark" ? "#2e4168" : "#aebbb2"}
-          gap={120}
-          id="major-grid"
-          lineWidth={1.2}
-          variant={BackgroundVariant.Lines}
-        />
-        <MiniMap
-          className="graph-minimap"
-          maskColor={
-            appearanceTheme === "starry-dark"
-              ? "rgb(6 10 24 / 78%)"
-              : "rgb(245 247 245 / 72%)"
-          }
-          nodeColor={appearanceTheme === "starry-dark" ? "#263a62" : "#d7e5dc"}
-          nodeStrokeColor={
-            appearanceTheme === "starry-dark" ? "#8eabff" : "#2e7152"
-          }
-          pannable
-          zoomable
-        />
-        <Controls className="graph-controls" position="bottom-left" showInteractive={false} />
+        <Background color="var(--grid-dot)" gap={24} size={1.05} variant={BackgroundVariant.Dots} />
+        {nodes.length > 0 && (
+          <MiniMap
+            className="graph-minimap"
+            maskColor="var(--map-mask)"
+            nodeColor="var(--accent-soft)"
+            nodeStrokeColor="var(--accent)"
+            pannable
+            zoomable
+          />
+        )}
+        <CanvasControls />
         {pointSelection !== null && (
           <Panel
             className="canvas-point-selection-panel"
@@ -3818,7 +3783,27 @@ export default function GraphCanvas({
             </button>
           </Panel>
         )}
+        {selection.ids.length > 1 && pointSelection === null && editingNodeId === null && (
+          <Panel className="selection-actions" position="bottom-center" data-testid="selection-actions">
+            <strong>{labels.selectionCount(selection.ids.length)}</strong>
+            <button type="button" onClick={() => openSmartArrangement(selection.ids)}>
+              <LayoutGrid size={15} />{labels.arrangeSelection}
+            </button>
+            <button type="button" onClick={() => onAnalyzeNodes(selection.ids)}>
+              <Sparkles size={15} />{labels.smartReference}
+            </button>
+            <button type="button" onClick={() => onRequestCanvasTransfer(selection.ids, "cut", canvasViewportSize())}>
+              <Scissors size={15} />{labels.moveSelection}
+            </button>
+          </Panel>
+        )}
         <Panel className="canvas-action-panel" position="top-right">
+          {pointSelection === null && directory.byId.size > nodes.length && (
+            <button className="canvas-icon-button" type="button" data-testid="canvas-add-existing"
+              aria-label={labels.addExisting} title={labels.addExisting} onClick={onOpenLibrary}>
+              <Library size={17} />
+            </button>
+          )}
           <button
             aria-label={labels.undo}
             className="canvas-icon-button"
@@ -4158,9 +4143,25 @@ export default function GraphCanvas({
         </div>
       )}
 
-      {emptyStateLabel !== null && (
+      {emptyStateLabel !== null && pointSelection === null && (
         <div className="graph-empty" aria-live="polite">
-          <span>{emptyStateLabel}</span>
+          {nodes.length === 0 ? (
+            <>
+              <CanvasIllustration />
+              <h2>{emptyStateLabel}</h2>
+              <p>{labels.emptyHint}</p>
+              <button className="primary-button" type="button" onClick={createAtCenter} disabled={!flowInstance}>
+                <Plus size={17} aria-hidden="true" />{labels.firstNode}
+              </button>
+              {directory.byId.size > 0 && (
+                <button type="button" className="text-action" data-testid="empty-open-library" onClick={onOpenLibrary}>
+                  {labels.addExisting}
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="empty-search-result">{emptyStateLabel}</span>
+          )}
         </div>
       )}
 

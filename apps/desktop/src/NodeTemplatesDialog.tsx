@@ -63,7 +63,7 @@ export default function NodeTemplatesDialog({ workspace, onClose, onSave, onDele
             <input type="checkbox" checked onChange={() => setDraft({ ...draft, targetNodeIds: draft.targetNodeIds.filter((item) => item !== id) })} />
             {nodeById.get(id)?.name || t("nodeTemplates.unnamed")}
           </label>)}
-          <button type="button" onClick={() => {
+          <button className="primary-button" type="button" onClick={() => {
             try {
               const cleaned = prepareTemplateContent(draft.content);
               if (cleaned !== draft.content) { setDraft({ ...draft, content: cleaned }); setError(true); return; }
@@ -79,17 +79,33 @@ export default function NodeTemplatesDialog({ workspace, onClose, onSave, onDele
         </label>
         {selected && <>
           <pre className="template-preview">{selected.content}</pre>
-          <button type="button" onClick={() => setDraft({ ...selected, targetNodeIds: [...selected.targetNodeIds] })}>{t("nodeTemplates.edit")}</button>
-          <button type="button" onClick={() => { onDelete(selected.id); setSelectedId(""); setDraft(null); }}>{t("nodeTemplates.remove")}</button>
+          <div className="template-actions">
+            <button className="secondary-button" type="button"
+              onClick={() => setDraft({ ...selected, targetNodeIds: [...selected.targetNodeIds] })}>
+              {t("nodeTemplates.edit")}
+            </button>
+            <button className="secondary-button template-delete" type="button"
+              onClick={() => { onDelete(selected.id); setSelectedId(""); setDraft(null); }}>
+              {t("nodeTemplates.remove")}
+            </button>
+          </div>
           <label>{t("nodeTemplates.nodeName")}<input data-testid="template-node-name" value={nodeName} onChange={(e) => setNodeName(e.target.value)} /></label>
           {missing.length > 0 && <>
             <ul>{missing.map((id) => <li key={id}>{id}</li>)}</ul>
             <label><input type="checkbox" checked={skipMissing} onChange={(e) => setSkipMissing(e.target.checked)} />{t("nodeTemplates.skipMissing", { count: missing.length })}</label>
           </>}
-          <button data-testid="template-place" type="button" disabled={missing.length > 0 && !skipMissing} onClick={() => onPlace(selected.id, nodeName, skipMissing)}>{t("nodeTemplates.place")}</button>
         </>}
       </>}
-      <button type="button" onClick={onClose}>{t("actions.cancel")}</button>
+      <footer className="template-actions">
+        <button className="secondary-button" type="button" onClick={onClose}>{t("actions.cancel")}</button>
+        {!invalidLibrary && selected && (
+          <button className="primary-button" data-testid="template-place" type="button"
+            disabled={missing.length > 0 && !skipMissing}
+            onClick={() => onPlace(selected.id, nodeName, skipMissing)}>
+            {t("nodeTemplates.place")}
+          </button>
+        )}
+      </footer>
     </section>
   </div>;
 }
