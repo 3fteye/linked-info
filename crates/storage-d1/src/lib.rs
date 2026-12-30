@@ -5,7 +5,7 @@ use linked_info_storage_port::GraphStore;
 use serde::Deserialize;
 use thiserror::Error;
 use uuid::Error as UuidError;
-use worker::{D1Database, D1PreparedStatement, D1Result, D1Type};
+use worker::{D1Database, D1Result, D1Type};
 
 const LIST_NODES_SQL: &str = "SELECT id, name, content FROM nodes \
      ORDER BY normalized_name IS NOT NULL, normalized_name, id LIMIT ? OFFSET ?";
@@ -48,14 +48,41 @@ pub struct D1GraphStore {
     database: D1Database,
 }
 
+enum NodePage {
+    All,
+    Search(String),
+    Referrers(NodeId),
+    References(NodeId),
+}
+
 impl D1GraphStore {
     pub fn new(database: D1Database) -> Self {
         Self { database }
     }
 
-    async fn nodes_from_statement(
-        statement: D1PreparedStatement,
+    async fn node_page(
+        &self,
+        page: NodePage,
+        offset: u32,
+        limit: u32,
     ) -> Result<Vec<Node>, D1StoreError> {
+        let (sql, filter) = match page {
+            NodePage::All => (LIST_NODES_SQL, None),
+            NodePage::Search(query) => (
+                SEARCH_NODES_SQL,
+                Some(escape_like(&normalize_node_name(&query))),
+            ),
+            NodePage::Referrers(id) => (LIST_REFERRERS_SQL, Some(id.to_string())),
+            NodePage::References(id) => (LIST_REFERENCES_SQL, Some(id.to_string())),
+        };
+        let limit = D1Type::Integer(to_d1_integer(limit)?);
+        let offset = D1Type::Integer(to_d1_integer(offset)?);
+        let query = self.database.prepare(sql);
+        let statement = match filter {
+            Some(value) => query.bind_refs(&[D1Type::Text(&value), limit, offset]),
+            None => query.bind_refs(&[limit, offset]),
+        }
+        .map_err(D1StoreError::from)?;
         let result = statement.all().await.map_err(D1StoreError::from)?;
         ensure_success(&result)?;
         result
@@ -71,16 +98,7 @@ impl GraphStore for D1GraphStore {
     type Error = D1StoreError;
 
     async fn list_nodes(&self, offset: u32, limit: u32) -> Result<Vec<Node>, Self::Error> {
-        let values = [
-            D1Type::Integer(to_d1_integer(limit)?),
-            D1Type::Integer(to_d1_integer(offset)?),
-        ];
-        let statement = self
-            .database
-            .prepare(LIST_NODES_SQL)
-            .bind_refs(&values)
-            .map_err(D1StoreError::from)?;
-        Self::nodes_from_statement(statement).await
+        self.node_page(NodePage::All, offset, limit).await
     }
 
     async fn search_nodes_by_name(
@@ -89,18 +107,7 @@ impl GraphStore for D1GraphStore {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
-        let query = escape_like(&normalize_node_name(&query));
-        let values = [
-            D1Type::Text(&query),
-            D1Type::Integer(to_d1_integer(limit)?),
-            D1Type::Integer(to_d1_integer(offset)?),
-        ];
-        let statement = self
-            .database
-            .prepare(SEARCH_NODES_SQL)
-            .bind_refs(&values)
-            .map_err(D1StoreError::from)?;
-        Self::nodes_from_statement(statement).await
+        self.node_page(NodePage::Search(query), offset, limit).await
     }
 
     async fn find_node(&self, id: NodeId) -> Result<Option<Node>, Self::Error> {
@@ -254,18 +261,7 @@ impl GraphStore for D1GraphStore {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
-        let target_id = target_node_id.to_string();
-        let values = [
-            D1Type::Text(&target_id),
-            D1Type::Integer(to_d1_integer(limit)?),
-            D1Type::Integer(to_d1_integer(offset)?),
-        ];
-        let statement = self
-            .database
-            .prepare(LIST_REFERRERS_SQL)
-            .bind_refs(&values)
-            .map_err(D1StoreError::from)?;
-        Self::nodes_from_statement(statement).await
+        self.node_page(NodePage::Referrers(target_node_id), offset, limit).await
     }
 
     async fn list_nodes_referenced_by(
@@ -274,18 +270,7 @@ impl GraphStore for D1GraphStore {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Node>, Self::Error> {
-        let source_id = source_node_id.to_string();
-        let values = [
-            D1Type::Text(&source_id),
-            D1Type::Integer(to_d1_integer(limit)?),
-            D1Type::Integer(to_d1_integer(offset)?),
-        ];
-        let statement = self
-            .database
-            .prepare(LIST_REFERENCES_SQL)
-            .bind_refs(&values)
-            .map_err(D1StoreError::from)?;
-        Self::nodes_from_statement(statement).await
+        self.node_page(NodePage::References(source_node_id), offset, limit).await
     }
 
     async fn remove_reference(&self, reference: Reference) -> Result<(), Self::Error> {
